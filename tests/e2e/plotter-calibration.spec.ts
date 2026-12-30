@@ -154,19 +154,14 @@ interface CutPreviewPixels {
   bandBottom: number;
   /** Bounding box of the preview cut lines (CSS px). */
   job: { left: number; right: number; top: number; bottom: number };
-  /** Rows along the job's left edge that a line crosses: above the job, and below it down to the band's bottom rule. */
-  guideAbove: number;
-  guideBelow: number;
-  /** Lowest such row below the job (CSS px); -1 when there is none. */
-  guideLow: number;
 }
 
 /**
  * The preview's geometry, measured on the overlay canvas's own pixels: the
- * band rules are the layer's only full-width strokes, the preview cut lines
- * its only magenta, and the L-guide from the machine origin to the job runs
- * along the job's left edge — above the job for a top-left origin, below it
- * for a bottom-left one. null until the layer has drawn.
+ * band read down one column of it — the layer dashes its rules, so a rule's
+ * row is far from a full-width stroke (at the suite's 1280 px viewport the
+ * band itself is under half the canvas wide) — and the preview cut lines as
+ * the layer's only magenta. null until the layer has drawn.
  */
 const readCutPreviewPixels = (page: Page): Promise<CutPreviewPixels | null> =>
   page.locator(CUT_OVERLAY).evaluate((el) => {
@@ -178,38 +173,37 @@ const readCutPreviewPixels = (page: Page): Promise<CutPreviewPixels | null> =>
     // #ff2e9a over its dark halo: red enough, green-poor, and bluer than the "outside the material" red.
     const isCutLine = (x: number, y: number) => { const i = (y * W + x) * 4; return d[i] >= 200 && d[i + 1] <= 130 && d[i + 2] >= 130; };
     let l = W, r = -1, t = H, b = -1;
-    const rules: number[] = [];
     for (let y = 0; y < H; y++) {
-      let marked = 0;
       for (let x = 0; x < W; x++) {
-        if (alpha(x, y) >= 120) marked++;
         if (isCutLine(x, y)) { l = Math.min(l, x); r = Math.max(r, x); t = Math.min(t, y); b = Math.max(b, y); }
       }
-      if (marked >= W * 0.35) rules.push(y);
     }
-    if (r < 0 || rules.length === 0) return null;
-    const bandTop = rules[0], bandBottom = rules[rules.length - 1] + 1;
-    // The L-guide is a 1 px dashed line on the job's left edge: look in a 6 px column around it.
-    const x0 = Math.max(0, l - 1), x1 = Math.min(W - 1, l + 5);
-    const marks = (yFrom: number, yTo: number) => {
-      let rows = 0, low = -1;
-      for (let y = Math.max(0, Math.round(yFrom)); y < Math.min(H, Math.round(yTo)); y++) {
-        let cols = 0;
-        for (let x = x0; x <= x1; x++) if (alpha(x, y) >= 60) cols++;
-        // A line crossing this 6 px column marks a few pixels of a row; a filled label chip marks them all.
-        if (cols > 0 && cols <= 3) { rows++; low = y; }
+    if (r < 0) return null;
+    // The band, read down one column of it, 30 px right of the job's left
+    // edge: inside the band, clear of the origin crosshair and its arrows.
+    // The band's fill is a faint wash, its rules the inked rows: the first
+    // one down the column is the top rule, the last one before the wash
+    // ends in a blank row under the job is the bottom rule.
+    const x = Math.min(W - 1, Math.round(l + 30 * k));
+    let bandTop = -1, bandBottom = -1, inkRun = 0;
+    for (let y = 0; y < H; y++) {
+      const a = alpha(x, y);
+      if (a >= 120) {
+        if (bandTop < 0) bandTop = y;
+        bandBottom = y;
+        inkRun++;
+      } else {
+        inkRun = 0;
+        if (bandTop >= 0 && y > b && a === 0) break;
       }
-      return { rows, low };
-    };
-    const above = marks(bandTop + 4 * k, t - 14 * k);
-    const below = marks(b + 14 * k, bandBottom - 4 * k);
+      // A label chip under the rule would be a solid block of ink, not a rule.
+      if (bandTop >= 0 && y > b && inkRun > 8) break;
+    }
+    if (bandTop < 0 || bandBottom < 0) return null;
     return {
       bandTop: bandTop / k,
-      bandBottom: bandBottom / k,
+      bandBottom: (bandBottom + 1) / k,
       job: { left: l / k, right: (r + 1) / k, top: t / k, bottom: (b + 1) / k },
-      guideAbove: above.rows,
-      guideBelow: below.rows,
-      guideLow: below.low < 0 ? -1 : (below.low + 1) / k,
     };
   });
 

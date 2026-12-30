@@ -198,7 +198,7 @@ test.describe('the cutter main line (virtual plotter)', () => {
     await expect(dialog).toBeHidden();
     const overlay = page.locator(CUT_OVERLAY);
     await expect(overlay).toBeAttached();
-    expect(Number(await overlay.getAttribute('data-cut-preview'))).toBeGreaterThanOrEqual(4); // the rect's outline
+    expect(Number(await overlay.getAttribute('data-cut-preview'))).toBe(1); // the rect's outline: one path
     const badge = page.locator('[data-testid="cut-preview-badge"]');
     await expect(badge).toBeVisible();
     await expect(badge).toContainText('from the start point ⊕');
