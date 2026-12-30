@@ -147,14 +147,14 @@ describe('PlotterDialog — the Cut tab', () => {
     expect(c.querySelector('[data-testid="plotter-home-placement-job"]')!.getAttribute('aria-checked')).toBe('true');
     // The default says what to do with the machine.
     expect(c.querySelector('[data-testid="plotter-placement-hint"]')!.textContent).toContain('press Origin / Set on the machine’s panel');
-    expect(c.querySelector('[data-testid="plotter-placement-note"]')!.textContent).toContain('corner of the design starts here');
+    expect(c.querySelector('[data-testid="plotter-placement-note"]')!.textContent).toContain('bottom-left corner starts here');
 
     click(c.querySelector('[data-testid="plotter-home-placement-page"]')!);
 
     expect(placement(c).getAttribute('data-placement-mode')).toBe('page');
     expect(c.querySelector('[data-testid="plotter-home-placement-page"]')!.getAttribute('aria-checked')).toBe('true');
     expect(c.querySelector('[data-testid="plotter-placement-hint"]')).toBeNull();
-    expect(c.querySelector('[data-testid="plotter-placement-note"]')!.textContent).toContain('corner of the page is here');
+    expect(c.querySelector('[data-testid="plotter-placement-note"]')!.textContent).toContain('bottom-left corner is here');
   });
 
   it('copies: a row of faint copies to the right, and the job ships with every one of them', async () => {

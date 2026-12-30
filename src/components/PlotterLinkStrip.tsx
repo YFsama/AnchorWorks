@@ -159,7 +159,7 @@ export function PlotterLinkStrip({
                   <Check size={12} aria-hidden="true" />{t('Yes, it moved')}
                 </button>
                 <button type="button" className="btn py-1! px-2! text-xs!" onClick={() => { confirmNudge(false); setHelpOpen(true); }} data-testid="plotter-nudge-no">
-                  {t('No')}
+                  {t('No, it did not move')}
                 </button>
               </>
             ) : (

@@ -201,3 +201,60 @@ describe('i18n dictionary integrity (static)', () => {
     ).toEqual([]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Plotter terminology — one Chinese word per thing.
+//
+// Before 0.21 the cutter was 绘图仪 / 切割机 / 刻字机 / 刻绘机 depending on
+// which screen you were on, "blade offset" was 刀尖偏摆 or 刀偏, blade force
+// was 刀压 or 压力, and "dialect" was 方言. An operator reading the Chinese UI
+// could not tell whether four words meant four things. Every zhDict entry the
+// cutter surfaces reference now uses: 刻字机 · 刀偏 · 刀压 · 指令类型.
+//
+// Exempt on purpose: pen plotters (a real plotter — 笔式绘图仪), HP-GL
+// "plotter units" (绘图仪单位), and the Help Center's search keyword lists,
+// where synonyms are the point.
+// ---------------------------------------------------------------------------
+
+describe('plotter terminology (zh)', () => {
+  /** The cutter surfaces: dialogs, panes, the link bar, the console, the chip, and the libs whose strings they t(). */
+  const PLOTTER_FILE = /(^|\/)(components\/(Plotter[A-Za-z]*|CutContourDialog|CutPathLayer|plotterHomeOptions)|lib\/(plotter[A-Za-z]*|machineProfiles|hpglDebug|cutPreview))\.tsx?$/;
+  const OLD_TERMS: Array<[RegExp, string]> = [
+    [/绘图仪|刻绘机|切割机/, '刻字机'],
+    [/刀尖偏摆/, '刀偏'],
+    [/方言/, '指令类型'],
+    [/压力/, '刀压'],
+  ];
+  /** Lower-case word lists are search keywords (Help Center): synonyms belong there. */
+  const isKeywordList = (key: string): boolean => /^[a-z0-9 ]+$/.test(key) && key.split(' ').length >= 4;
+  /** Where the old word is the right word. */
+  const penPlotter = (key: string): boolean => /pen plotters?|plotter units/i.test(key);
+
+  it('every cutter string uses 刻字机 / 刀偏 / 刀压 / 指令类型 — never 绘图仪 / 刻绘机 / 切割机 / 刀尖偏摆 / 方言 / 压力', () => {
+    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const files: string[] = [];
+    (function walk(dir: string): void {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, entry.name);
+        if (entry.isDirectory()) { if (entry.name !== '__tests__') walk(p); }
+        else if (PLOTTER_FILE.test(p.replace(/\\/g, '/'))) files.push(p);
+      }
+    })(srcRoot);
+    expect(files.length).toBeGreaterThan(10);
+    const literals = new Set<string>();
+    for (const f of files) {
+      const text = readFileSync(f, 'utf8');
+      for (const m of text.matchAll(/'((?:[^'\\\n]|\\.)*)'/g)) literals.add(unescapeLiteral(m[1]));
+      for (const m of text.matchAll(/"((?:[^"\\\n]|\\.)*)"/g)) literals.add(unescapeLiteral(m[1]));
+      for (const m of text.matchAll(/`([^`]*)`/g)) literals.add(unescapeLiteral(m[1]));
+    }
+    const failures: string[] = [];
+    for (const [key, value] of Object.entries(zhDict)) {
+      if (!literals.has(key) || isKeywordList(key) || penPlotter(key)) continue;
+      for (const [pattern, term] of OLD_TERMS) {
+        if (pattern.test(value)) failures.push(`${JSON.stringify(key)} => ${value}   (use ${term})`);
+      }
+    }
+    expect(failures, `${failures.length} cutter strings still use the old terms:\n${failures.join('\n')}`).toEqual([]);
+  });
+});

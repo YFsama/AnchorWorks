@@ -78,7 +78,12 @@ export function PlotterPlacement({
   const pts = (p: CutPath, dx = 0): string => p.points
     .map(([x, y]) => `${(geo.toMachineX(x) + dx).toFixed(2)},${sy(geo.toMachineY(y)).toFixed(2)}`)
     .join(' ');
-  const originLabel = originBottomLeft ? t('bottom-left') : t('top-left');
+  // Whole sentences, not glued words: Chinese word order is not English's.
+  const note = placement === 'job'
+    ? (originBottomLeft ? t('The design’s bottom-left corner starts here') : t('The design’s top-left corner starts here'))
+    : (originBottomLeft
+        ? t('The page’s bottom-left corner is here — the design cuts where it sits on the page')
+        : t('The page’s top-left corner is here — the design cuts where it sits on the page'));
   const sizeY = sy(mb.y1) - 9;
   const sizeLabel = `${Math.round(jobW)} × ${Math.round(jobH)} mm${n > 1 ? ` · ${n} ×` : ''}`;
 
@@ -173,11 +178,7 @@ export function PlotterPlacement({
         <span className="flex items-center gap-1 text-ink">
           <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border-2 border-[var(--accent2)] text-[9px] leading-none text-[var(--accent2)]" aria-hidden="true">+</span>
           {t('Start point')}
-          <span className="text-muted">
-            {placement === 'job'
-              ? `· ${t('the')} ${originLabel} ${t('corner of the design starts here')}`
-              : `· ${t('the')} ${originLabel} ${t('corner of the page is here — the design cuts where it sits on the page')}`}
-          </span>
+          <span className="text-muted">· {note}</span>
         </span>
         {placement === 'job' && (
           <span className="text-ink" data-testid="plotter-placement-hint">

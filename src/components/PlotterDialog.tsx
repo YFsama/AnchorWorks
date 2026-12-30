@@ -2203,7 +2203,7 @@ export function PlotterDialog() {
           onKeyDown={handleTabListKeyDown}
           aria-label={t('Plotter sections')}
         >
-          <PlotterTabButton id="home" active={tab === 'home'} onClick={() => setTab('home')} icon={<Scissors size={12} aria-hidden="true" />} label={t('Cut')} />
+          <PlotterTabButton id="home" active={tab === 'home'} onClick={() => setTab('home')} icon={<Scissors size={12} aria-hidden="true" />} label={t('Cutting')} />
           <PlotterTabButton id="output" active={tab === 'output'} onClick={() => setTab('output')} icon={<Eye size={12} aria-hidden="true" />} label={t('Job & output')} />
           <PlotterTabButton id="cut" active={tab === 'cut'} onClick={() => setTab('cut')} icon={<SlidersHorizontal size={12} aria-hidden="true" />} label={t('Cut settings')} />
           <PlotterTabButton id="calibrate" active={tab === 'calibrate'} onClick={() => setTab('calibrate')} icon={<FlaskConical size={12} aria-hidden="true" />} label={t('Calibrate & test')} />
