@@ -6,6 +6,11 @@ import { defineConfig, devices } from '@playwright/test';
 // runner) still owns deep coverage of pure lib code; these e2e checks only
 // guard end-to-end regressions like "splash never hides" or "palette won't
 // open".
+//
+// E2E_PORT moves the preview server: two checkouts running the suite side by
+// side would otherwise reuse each other's server — and test the other's build.
+const port = Number(process.env.E2E_PORT) || 4173;
+
 export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 30_000,
@@ -14,13 +19,13 @@ export default defineConfig({
   // on a single test doesn't pay the build + boot cost each run. CI always
   // builds from scratch.
   webServer: {
-    command: 'npm run build && npm run preview -- --port 4173',
-    port: 4173,
+    command: `npm run build && npm run preview -- --port ${port}`,
+    port,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
   },
   use: {
-    baseURL: 'http://localhost:4173',
+    baseURL: `http://localhost:${port}`,
     headless: true,
     viewport: { width: 1440, height: 900 },
     trace: 'retain-on-failure',

@@ -135,7 +135,7 @@ for (const vp of [{ name: '1440x900', width: 1440, height: 900 }, { name: '960x6
 
     await expect(portSelect(dialog).locator('option').first()).toHaveText('Virtual plotter (rehearsal mode)');
     // The automatic scan has had its say (the authorized port is unplugged)…
-    await expect(scanStatus(dialog)).toContainText('No cutter answered on any port', { timeout: 15_000 });
+    await expect(scanStatus(dialog)).toContainText('No machine answered automatically', { timeout: 15_000 });
     // …the virtual plotter sits above it in the list…
     await chooseVirtualPlotter(dialog);
     await expect(portSelect(dialog)).toHaveValue(/virtual:/);
@@ -195,7 +195,7 @@ test('③ entering the Machine tab scans by itself: one authorized port is offer
   await expect(dialog.locator('#plotter-connect-primary')).toHaveText(/Connect/);
   await expect(dialog.locator('#plotter-connect-primary')).not.toHaveText(/Choose/);
   // …the one candidate was probed, and it said nothing (unplugged)…
-  await expect(scanStatus(dialog)).toContainText('No cutter answered on any port', { timeout: 15_000 });
+  await expect(scanStatus(dialog)).toContainText('No machine answered automatically', { timeout: 15_000 });
   const stub = await serialStub(page);
   expect(stub.getPorts).toBeGreaterThan(0);
   expect(stub.opens).toBeGreaterThan(0); // the probe tried the authorized port

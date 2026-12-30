@@ -8,7 +8,8 @@ import { useEditor } from '../store/editor';
 import { getSharedPlotterLink, type LinkEvent } from '../lib/plotterLink';
 import { estimatedRemaining, formatBytes as fmtBytes, jobActive, jobPct, plotterJobMonitor, usePlotterJob, type PlotterJobSnapshot } from '../lib/plotterJobMonitor';
 import { loadPlotterPrefs } from '../lib/plotter';
-import { defaultBaudFor } from '../lib/plotterConnect';
+import { initialBaud } from '../lib/plotterConnect';
+import { loadLastLink } from '../lib/plotterScan';
 import { connectCutter, disconnectCutter, usePlotterConnect } from '../lib/plotterConnectSession';
 import { describeLinkGate } from '../lib/plotterGate';
 import { listJobLog, type JobLogEntry } from '../lib/plotterRecords';
@@ -269,7 +270,10 @@ export function PlotterStatusChip() {
 
   /** Connect from the status bar — the same session the dialog uses (the
    *  chip used to open the port raw: no probe, no "is it really there?").
-   *  Settings come from the saved prefs; the dialog is closed. */
+   *  Settings come from the saved prefs — the same baud rule as the dialog
+   *  (a rate the operator picked, else the format's default; an old 115200
+   *  on an HP-GL machine is read as the former default) — and the port is
+   *  the operator's pick, else the one the last link came up on. */
   const connect = async () => {
     const prefs = loadPlotterPrefs();
     const format = prefs.format === 'gcode' ? 'gcode' : 'hpgl';
@@ -277,15 +281,15 @@ export function PlotterStatusChip() {
     try {
       const out = await connectCutter({
         format,
-        baud: prefs.baud ?? defaultBaudFor(format, prefs.profileId),
+        baud: initialBaud(prefs.baud, { format, profileId: prefs.profileId, manual: prefs.baudManual }),
         flowControl: prefs.flowControl ?? 'none',
-        portPath: native ? (prefs.lastPort || undefined) : undefined,
+        portPath: native ? (prefs.lastPort || loadLastLink()?.port || undefined) : undefined,
         unit: prefs.opts?.unit ?? 'mm',
       });
       if (out.ok) {
         const s = out.state;
         if (s.phase === 'verified') toast.success(`${t('Connected')} — ${link.describe()}`);
-        else toast.info(t('Port opened. The machine has not answered yet — open the plotter dialog and nudge the head to confirm.'), { title: t('Connected') });
+        else toast.info(t('Port opened. The machine has not answered yet — open the plotter dialog and nudge the head to confirm.'), { title: t('Port open — machine not confirmed yet') });
       } else if (out.error) {
         const hint = describeLinkGate(out.error.code, out.error.message);
         toast[hint.kind](t(hint.message), { title: t(hint.title) });

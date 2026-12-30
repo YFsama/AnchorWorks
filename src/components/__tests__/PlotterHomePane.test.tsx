@@ -7,6 +7,7 @@ import { useEditor, type CutPath } from '../../store/editor';
 import { isCanvasPreviewWanted, setCanvasPreviewWanted } from '../../lib/cutPreview';
 import { getSharedPlotterLink } from '../../lib/plotterLink';
 import { resetConnectSession } from '../../lib/plotterConnectSession';
+import { forgetJob } from '../../lib/plotterLastJob';
 import { plotterJobMonitor } from '../../lib/plotterJobMonitor';
 import { toast } from '../../lib/toast';
 
@@ -90,6 +91,7 @@ beforeEach(() => {
   useEditor.setState({ cutPaths: [], showPlotter: false, showCutContour: false, canvasCutPreview: null });
   setCanvasPreviewWanted(false);
   resetConnectSession();
+  forgetJob();
   plotterJobMonitor.dismiss();
   getSharedPlotterLink().status = 'idle';
   vi.mocked(toast.success).mockClear();

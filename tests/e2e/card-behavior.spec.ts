@@ -519,21 +519,26 @@ const BATCH2: CardCase[] = [
   {
     id: 'Send to Plotter', dialog: 'Send to Plotter / Cutter', via: { palette: 'Send to Plotter…' },
     // High-risk card: Cancel remains the ONLY touched action. The 2026-11
-    // reorg split the flat 17-input form into Machine / Cut / Output tabs; the
-    // workflow reorg then made Output (the preview) the first tab AND the
-    // landing tab, connected or not. The custom step proves the tablist lands
-    // on Output, switches panes in display order, and that the Machine pane
-    // opens on an uncollapsed connection card with the diagnostics collapsed;
-    // no output/send control is touched.
+    // reorg split the flat 17-input form into Machine / Cut / Output tabs; 0.21
+    // put a main line in front: the Cutting tab (machine bar, placement
+    // picture, Start cut) is the landing tab, connected or not, and the four
+    // former pages follow it. The custom step proves the tablist lands on
+    // Cutting with the machine bar above it, switches panes in display order,
+    // and that the Machine pane opens on an uncollapsed connection card with
+    // the diagnostics collapsed; no output/send control is touched. It leaves
+    // the card on Job & output, whose footer (Cancel / Test cut / Save /
+    // Send) is what the footer step checks.
     custom: async (_page, dialog) => {
       const failures: string[] = [];
       try {
         const tabs = dialog.getByRole('tablist', { name: 'Plotter sections' });
-        const machine = tabs.getByRole('tab', { name: 'Machine', exact: true });
+        const machine = tabs.getByRole('tab', { name: 'Machine & debug', exact: true });
         const cut = tabs.getByRole('tab', { name: 'Cut settings', exact: true });
-        const output = tabs.getByRole('tab', { name: 'Output', exact: true });
-        await expect(output).toHaveAttribute('aria-selected', 'true');
-        await expect(dialog.locator('[data-plotter-pane="output"]')).toBeVisible();
+        const output = tabs.getByRole('tab', { name: 'Job & output', exact: true });
+        const cutting = tabs.getByRole('tab', { name: 'Cutting', exact: true });
+        await expect(cutting).toHaveAttribute('aria-selected', 'true');
+        await expect(dialog.locator('[data-testid="plotter-link-strip"]')).toBeVisible();
+        await expect(dialog.locator('[data-testid="plotter-placement"], [data-testid="plotter-home-empty"]').first()).toBeVisible();
         await cut.click();
         await expect(cut).toHaveAttribute('aria-selected', 'true');
         await expect(dialog.locator('[data-plotter-pane="cut"]')).toBeVisible();
@@ -547,6 +552,8 @@ const BATCH2: CardCase[] = [
         // diagnostics card is collapsed by default.
         await expect(dialog.locator('[data-plotter-card="connect"]')).toBeVisible();
         await expect(dialog.locator('#plotter-diagnostics-toggle')).toHaveAttribute('aria-expanded', 'false');
+        await output.click();
+        await expect(dialog.locator('[data-plotter-pane="output"]')).toBeVisible();
       } catch (e) {
         failures.push(`Plotter tabs: ${e instanceof Error ? e.message.split('\n')[0] : String(e)}`);
       }

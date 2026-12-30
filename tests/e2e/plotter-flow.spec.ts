@@ -1,20 +1,23 @@
 import { test, expect, type Locator, type Page } from './fixtures';
 import * as fs from 'node:fs';
 
-// Plotter dialog workflow (2026-11, Impl-A): "connect → position → test cut →
-// send" and "check the preview" are the two real jobs of this card, so the
-// spec drives exactly those, on the running dev app:
+// Plotter dialog workflow (2026-11, Impl-A; re-anchored on the Cutting tab in
+// 2026-12, 0.21): "connect → see where it cuts → test cut → send" and
+// "check the preview" are the two real jobs of this card, so the spec drives
+// exactly those, on the running app:
 //
-//   ① every open lands on Output (the preview) — connected or not
-//   ② the connection strip above the preview says "Not connected" and its
-//      "Connect…" button jumps to the Machine tab's connection card
+//   ① every open lands on Cutting (the main line: the placement picture) —
+//      connected or not; the former preview is one tab to the right
+//   ② the machine bar above every tab says "Not connected" and its
+//      "Connect cutter" button lands on the Machine tab's connection card
 //   ③ that connection card is on the Machine tab's FIRST screen — no
 //      scrolling, nothing to expand
-//   ④ Test cut / Send via USB while unlinked never surface a raw browser
-//      exception: a readable hint, and the Machine tab. Web Serial cannot be
-//      driven by Playwright, so navigator.serial is stubbed per test
-//      (requestPort rejecting = the user dismissed the chooser; resolving a
-//      fake port = the user picked one).
+//   ④ Test cut / Start cut / Send via USB while unlinked never surface a raw
+//      browser exception: a readable hint, and the Machine tab. Web Serial
+//      cannot be driven by Playwright, so navigator.serial is stubbed per
+//      test (requestPort rejecting = the user dismissed the chooser;
+//      resolving a fake port = the user picked one). A picked port is
+//      "open, unproven" (amber), never green: the fake machine never answers.
 //   ⑤ the diagnostics card starts collapsed; once linked, the positioning
 //      card (jog / origin / pen / test cuts) is on screen uncollapsed
 //   ⑥ 960×600: the connection card still fits without scrolling and the
@@ -117,6 +120,7 @@ async function openPlotter(page: Page): Promise<Locator> {
 
 const footer = (dialog: Locator, label: string) => dialog.locator('[aria-label="Plotter output actions"]').getByRole('button', { name: label, exact: true });
 const selectedTabId = (dialog: Locator) => dialog.locator('[role="tablist"][aria-label="Plotter sections"] [aria-selected="true"]').getAttribute('id');
+const bar = (dialog: Locator) => dialog.locator('[data-testid="plotter-link-strip"]');
 
 async function shot(page: Page, dialog: Locator, name: string): Promise<void> {
   fs.mkdirSync(SHOTS, { recursive: true });
@@ -124,18 +128,32 @@ async function shot(page: Page, dialog: Locator, name: string): Promise<void> {
 }
 
 test.describe('plotter dialog workflow', () => {
-  test('① every open lands on Output with the cut preview; tabs read Output → Cut settings → Calibrate & test → Machine', async ({ page }) => {
+  test('① every open lands on Cutting with the placement picture; tabs read Cutting → Job & output → Cut settings → Calibrate & test → Machine & debug', async ({ page }) => {
     const errors = attachErrors(page);
     await setupSession(page); // one rect → the canvas-SVG fallback cuts its outline
     const dialog = await openPlotter(page);
 
-    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-output');
+    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-home');
+    const placement = dialog.locator('[data-testid="plotter-placement"]');
+    await expect(placement).toBeVisible();
+    // The main line's three actions are on the first screen.
+    await expect(dialog.locator('[data-testid="plotter-home-test-cut"]')).toBeVisible();
+    await expect(dialog.locator('[data-testid="plotter-start-cut"]')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Save File', exact: true })).toBeVisible();
+    // The default placement is "job at the blade", and the picture says what to do on the panel.
+    await expect(placement).toHaveAttribute('data-placement-mode', 'job');
+    await expect(dialog.locator('[data-testid="plotter-placement-hint"]')).toContainText('press Origin / Set on the machine’s panel');
+    await expect(dialog.locator('[data-testid="plotter-home-placement-job"]')).toHaveAttribute('aria-checked', 'true');
+    await shot(page, dialog, 'home-1440x900');
+    // Display order = workflow order (and the arrow-key roaming order).
+    const order = await dialog.locator('[role="tablist"][aria-label="Plotter sections"] [role="tab"]').allTextContents();
+    expect(order.map((s) => s.trim())).toEqual(['Cutting', 'Job & output', 'Cut settings', 'Calibrate & test', 'Machine & debug']);
+
+    // The former preview page, one tab to the right: unchanged in substance.
+    await dialog.locator('#plotter-tab-output').click();
     await expect(dialog.locator('[data-plotter-pane="output"]')).toBeVisible();
     const preview = dialog.locator('svg[aria-label="Cut preview"]');
     await expect(preview).toBeVisible();
-    // Display order = workflow order (and the arrow-key roaming order).
-    const order = await dialog.locator('[role="tablist"][aria-label="Plotter sections"] [role="tab"]').allTextContents();
-    expect(order.map((s) => s.trim())).toEqual(['Output', 'Cut settings', 'Calibrate & test', 'Machine']);
     // Exactly the rect's outline is drawn — the canvas background rect is not a cut path.
     await expect(preview.locator('polygon, polyline')).toHaveCount(1);
     // Pinned summary (and its screen-reader twin) count the paths that ship.
@@ -170,34 +188,45 @@ test.describe('plotter dialog workflow', () => {
     await page.keyboard.press('End');
     await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-machine');
     await page.keyboard.press('ArrowRight'); // wraps
-    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-output');
+    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-home');
 
-    // Reopening lands on Output again (the landing tab is not sticky).
+    // Reopening lands on Cutting again (the landing tab is not sticky).
+    await dialog.locator('#plotter-tab-output').click(); // the legacy footer's Cancel lives here
     await footer(dialog, 'Cancel').click();
     await expect(dialog).toBeHidden();
     await openPlotter(page);
-    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-output');
+    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-home');
     expectNoPlotterErrors(errors);
   });
 
-  test('② the connection strip reads "Not connected"; "Connect…" lands on the Machine tab connection card', async ({ page }) => {
+  test('② the machine bar reads "Not connected" on the first screen; "Connect cutter" lands on the Machine tab connection card', async ({ page }) => {
+    await stubSerial(page, { cancel: true });
     await setupSession(page);
     const dialog = await openPlotter(page);
-    const strip = dialog.locator('[data-plotter-pane="output"] [data-plotter-link-status]');
-    await expect(strip).toHaveAttribute('data-plotter-link-status', 'none');
-    await expect(strip).toHaveAttribute('role', 'status');
-    await expect(strip).toContainText('Not connected');
-    // The strip is on the first screen, above the preview.
-    const stripBox = await strip.boundingBox();
-    const previewBox = await dialog.locator('svg[aria-label="Cut preview"]').boundingBox();
-    expect(stripBox!.y).toBeLessThan(previewBox!.y);
-    expect(stripBox!.y).toBeGreaterThanOrEqual(0);
+    await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'idle');
+    await expect(bar(dialog).locator('[role="status"]')).toContainText('Not connected');
+    // The bar is on the first screen, above the placement picture.
+    const barBox = await bar(dialog).boundingBox();
+    const placementBox = await dialog.locator('[data-testid="plotter-placement"]').boundingBox();
+    expect(barBox!.y).toBeLessThan(placementBox!.y);
+    expect(barBox!.y).toBeGreaterThanOrEqual(0);
+    // …and it is the same bar on every tab.
+    for (const id of ['output', 'cut', 'calibrate', 'machine']) {
+      await dialog.locator(`#plotter-tab-${id}`).click();
+      await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'idle');
+    }
 
-    await dialog.locator('#plotter-status-connect').click();
+    // Connect opens the chooser on the operator's behalf; dismissing it is
+    // explained in words — never the browser's raw text — and lands on the
+    // connection card. It is not an error on the bar.
+    await dialog.locator('#plotter-tab-home').click();
+    await dialog.locator('[data-testid="plotter-connect"]').click();
     await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-machine');
     await expect(dialog.locator('[data-plotter-card="connect"]')).toBeVisible();
     await expect(dialog.locator('#plotter-connect-primary')).toBeFocused();
-    await expect(dialog.locator('#plotter-connect-primary')).toHaveText(/serial port|Connect/); // web shell: the chooser is the connect action
+    await expect(page.getByText(/Port selection cancelled/).first()).toBeVisible();
+    await expect(page.getByText(/Failed to execute|requestPort|No port selected by the user/)).toHaveCount(0);
+    await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'idle');
   });
 
   for (const vp of [{ name: '1440x900', width: 1440, height: 900 }, { name: '960x600', width: 960, height: 600 }]) {
@@ -257,13 +286,13 @@ test.describe('plotter dialog workflow', () => {
     });
   }
 
-  test('④ unlinked Test cut / Send via USB (chooser dismissed): readable hint, never the raw browser text, Machine tab', async ({ page }) => {
+  test('④ unlinked Test cut on the Cutting tab / Send via USB (chooser dismissed): readable hint, never the raw browser text, Machine tab', async ({ page }) => {
     await page.setViewportSize({ width: 960, height: 600 });
     await stubSerial(page, { cancel: true });
     await setupSession(page);
     const dialog = await openPlotter(page);
 
-    await footer(dialog, 'Test cut').click();
+    await dialog.locator('[data-testid="plotter-home-test-cut"]').click();
     // The chooser was opened on the operator's behalf, exactly once…
     expect((await stub(page)).requestPort).toBe(1);
     // …and the dismissal is explained in plain words.
@@ -271,15 +300,16 @@ test.describe('plotter dialog workflow', () => {
     await expect(page.getByText(/Failed to execute|requestPort|No port selected by the user/)).toHaveCount(0);
     await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-machine');
     await expect(dialog.locator('[data-plotter-card="connect"]')).toBeVisible();
-    // The status is "Not connected" — a dismissed chooser is not an error.
+    // The status is "Not connected" — a dismissed chooser is not an error, on the card or on the bar.
     await expect(dialog.locator('[data-plotter-card="connect"]')).toContainText('Not connected');
+    await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'idle');
     // Nothing reached a port.
     const after = await stub(page);
     expect(after.open).toBe(0);
     expect(after.written).toBe('');
     await shot(page, dialog, 'unlinked-test-cut-960x600');
 
-    // Back to Output; Send via USB takes the same route.
+    // Back to Job & output; Send via USB takes the same route.
     await dialog.locator('#plotter-tab-output').click();
     await footer(dialog, 'Send via USB').click();
     await expect(page.getByText(/Port selection cancelled/).first()).toBeVisible();
@@ -289,35 +319,42 @@ test.describe('plotter dialog workflow', () => {
     await expect(page.getByText(/Sent to plotter|Test cut sent/)).toHaveCount(0);
   });
 
-  test('④ unlinked Send via USB (port chosen): the chooser is opened, the port is connected + primed, the job streams — no tab pull-off', async ({ page }) => {
+  test('④ unlinked Start cut (port chosen): the chooser is opened, the port is opened at 9600 and asked once, the job streams from the blade — and the bar stays honest (amber)', async ({ page }) => {
     await stubSerial(page);
     await setupSession(page);
     const dialog = await openPlotter(page);
     const progress = page.getByText(/Sending \d+\/\d+ B/);
 
-    await footer(dialog, 'Send via USB').click();
+    await dialog.locator('[data-testid="plotter-start-cut"]').click();
     // The chooser was requested once…
     await expect.poll(async () => (await stub(page)).requestPort).toBe(1);
-    // …the chosen port was opened at the dialog's baud rate and primed (HP-GL area query), then the job streamed.
+    // …the chosen port was opened at the HP-GL default and asked one question (area query), then the job streamed.
     await expect.poll(async () => (await stub(page)).open, { timeout: 8_000 }).toBe(1);
-    expect((await stub(page)).openArgs?.baudRate).toBeGreaterThan(0);
+    expect((await stub(page)).openArgs?.baudRate).toBe(9600);
     await expect.poll(async () => (await stub(page)).written, { timeout: 8_000 }).toMatch(/^OH;[\s\S]*PU/);
     const wire = (await stub(page)).written;
-    // KNOWN DEFECT, owned by plotter.ts (outside this change): a job that
-    // ships in canvas mode (no cut paths) still carries the canvas BACKGROUND
-    // rect flattened into one non-finite polyline ("PU…;PDNaN,NaN,…"). See the
-    // fixme test at the end of this file; logged here so every run shows it.
-    const bad = wire.split(/\r?\n/).filter((l) => /NaN/.test(l));
-    if (bad.length) console.warn(`    KNOWN DEFECT (plotter.ts): canvas-mode job carries a non-finite polyline: ${bad.join(' ⏎ ')}`);
+    // Job placement "at the blade": the first pen-down sits on the machine origin, not at the rect's page position.
+    const firstMove = /PU(-?\d+),(-?\d+);/.exec(wire)!;
+    expect(Math.abs(Number(firstMove[1]))).toBeLessThan(60); // ≤ 1.5 mm of plotter units
+    expect(Math.abs(Number(firstMove[2]))).toBeLessThan(60);
     await expect(page.getByText(/Sent to plotter/).first()).toBeVisible({ timeout: 8_000 });
-    // Still on the preview; the strip now reports the link and offers the jog shortcut.
-    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-output');
-    const strip = dialog.locator('[data-plotter-link-status]');
-    await expect(strip).toHaveAttribute('data-plotter-link-status', 'connected');
-    await expect(strip).toContainText(/@ \d+/);
-    await expect(dialog.locator('#plotter-status-jog')).toBeVisible();
+    // Still on the Cutting tab; the bar says the port is open and the machine is NOT yet proven — amber, with the nudge on offer.
+    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-home');
+    await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'open');
+    await expect(bar(dialog)).toContainText('Port open — machine not confirmed yet');
+    await expect(bar(dialog)).toContainText(/@ 9600/);
+    await expect(dialog.locator('[data-testid="plotter-nudge"]')).toBeVisible();
     await expect(progress).toHaveCount(0); // stream finished
-    await shot(page, dialog, 'output-connected');
+    await shot(page, dialog, 'home-connected-open');
+
+    // The nudge goes out (3 mm out and back, pen up), the operator answers, the bar turns green.
+    const before = (await stub(page)).written.length;
+    await dialog.locator('[data-testid="plotter-nudge"]').click();
+    await expect.poll(async () => (await stub(page)).written.slice(before), { timeout: 5_000 }).toContain('PU;PR120,0;PR-120,0;PA;');
+    await dialog.locator('[data-testid="plotter-nudge-yes"]').click();
+    await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'verified');
+    await expect(bar(dialog)).toContainText('Connected');
+    await shot(page, dialog, 'home-connected-verified');
   });
 
   test('⑤ diagnostics start collapsed; once linked the positioning card is on screen, uncollapsed, next to the test cuts', async ({ page }) => {
@@ -377,27 +414,43 @@ test.describe('plotter dialog workflow', () => {
     await shot(page, dialog, 'machine-diagnostics-open');
   });
 
-  // Owned by plotter.ts (not in this change) — TWO defects in the canvas-mode
-  // path (a job shipped without cut paths), both reproduced on the real wire:
-  //  1. svgToPolylines flattens the canvas BACKGROUND rect (width/height
-  //     "100%") into a polyline with NaN coordinates → every canvas-mode job
-  //     opens with a pen-DOWN statement full of NaN.
-  //  2. matrixForNode parses fabric's space-separated `matrix(1 0 0 1 x y)`
-  //     with new DOMMatrix(), whose CSS grammar rejects it (SyntaxError,
-  //     swallowed) → every object's position / rotation / scale is dropped and
-  //     the job cuts at the page origin. (The preview normalises the transform
-  //     itself — see toCssTransforms in PlotterDialog.tsx.)
-  // Fix both in plotter.ts, then flip this to a passing test.
-  test('canvas-mode job keeps object transforms and carries no non-finite coordinates (plotter.ts)', async ({ page }) => {
+  // Formerly two defects in the canvas-mode path (a job shipped without cut
+  // paths), both reproduced on the real wire and since fixed in plotter.ts:
+  // the canvas BACKGROUND rect flattened into a NaN polyline, and fabric's
+  // space-separated matrix() rejected so every object's position was dropped.
+  // Kept as the regression test for both — read against the 0.21 placement:
+  // the job is translated onto the machine origin ("job at the blade"), so
+  // what the wire must keep is the job's SIZE, not its page position.
+  test('canvas-mode job keeps the object geometry and carries no non-finite coordinates (plotter.ts)', async ({ page }) => {
     await stubSerial(page);
-    await setupSession(page); // rect drawn around the viewport centre → well right of / below the origin
+    await setupSession(page); // the default 140 × 70 px rect → the canvas-SVG fallback cuts its outline
     const dialog = await openPlotter(page);
-    await footer(dialog, 'Send via USB').click();
+    await dialog.locator('[data-testid="plotter-start-cut"]').click();
     await expect.poll(async () => (await stub(page)).written, { timeout: 8_000 }).toMatch(/^OH;[\s\S]*PU/);
     const wire = (await stub(page)).written;
     expect(wire).not.toContain('NaN');
-    const moves = wire.match(/PU(-?\d+),(-?\d+);/g) ?? [];
-    expect(moves.some((m) => Number(/PU(-?\d+)/.exec(m)![1]) > 3000)).toBe(true);
+    // Every coordinate of the job in plotter units (40 per mm) — a PD statement may carry many pairs.
+    const coords: Array<readonly [number, number]> = [];
+    for (const raw of wire.split(';')) {
+      const stmt = raw.trim();
+      if (!/^P[UD]/.test(stmt)) continue;
+      const nums = (stmt.replace(/^P[UD]/, '').match(/-?\d+/g) ?? []).map(Number);
+      for (let i = 0; i + 1 < nums.length; i += 2) coords.push([nums[i], nums[i + 1]]);
+    }
+    expect(coords.length).toBeGreaterThan(3);
+    const xs = coords.map(([x]) => x), ys = coords.map(([, y]) => y);
+    const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+    // A 140 × 70 px rect at 3.78 px/mm ≈ 37 × 18.5 mm ≈ 1 480 × 740 units (±15 % for the drag).
+    console.log(`    canvas-mode job on the wire: ${coords.length} points, ${w} × ${h} plotter units`);
+    expect(w).toBeGreaterThan(1250);
+    expect(w).toBeLessThan(1700);
+    expect(h).toBeGreaterThan(620);
+    expect(h).toBeLessThan(850);
+    // Job at the blade: the job's corner nearest the origin IS the origin.
+    expect(Math.min(...xs)).toBeGreaterThanOrEqual(-1);
+    expect(Math.min(...xs)).toBeLessThanOrEqual(1);
+    expect(Math.min(...ys)).toBeGreaterThanOrEqual(-1);
+    expect(Math.min(...ys)).toBeLessThanOrEqual(1);
   });
   test('⑦ the cut line is a thin line at any preview scale; the sheet follows the light theme (no dark "frame")', async ({ page }) => {
     const errors = attachErrors(page);
@@ -407,6 +460,7 @@ test.describe('plotter dialog workflow', () => {
     const measure = async (w: number, h: number) => {
       await setupSession(page, [[-w / 2, -h / 2, w, h]]);
       const dialog = await openPlotter(page);
+      await dialog.locator('#plotter-tab-output').click(); // the classic preview lives on Job & output since 0.21
       const m = await dialog.locator('svg[aria-label="Cut preview"]').evaluate(async (node) => {
         const svg = node as unknown as SVGSVGElement;
         const clone = svg.cloneNode(true) as SVGSVGElement;

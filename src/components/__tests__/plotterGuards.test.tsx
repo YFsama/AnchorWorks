@@ -22,6 +22,7 @@ import { PlotterDialog } from '../PlotterDialog';
 import { useEditor, type CutPath } from '../../store/editor';
 import { getSharedPlotterLink } from '../../lib/plotterLink';
 import { resetConnectSession } from '../../lib/plotterConnectSession';
+import { forgetJob } from '../../lib/plotterLastJob';
 import { download } from '../../lib/io';
 import { callNative, isTauri } from '../../lib/runtime';
 import { toast } from '../../lib/toast';
@@ -159,6 +160,7 @@ beforeEach(() => {
   serialStubbed = false;
   getSharedPlotterLink().status = 'idle';
   resetConnectSession();
+  forgetJob();
   vi.mocked(download).mockReset();
   vi.mocked(toast.success).mockClear();
   vi.mocked(toast.error).mockClear();

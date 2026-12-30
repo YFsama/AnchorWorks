@@ -46,11 +46,14 @@ interface PlotterLinkStripProps {
   /** Reconnect to the last machine whenever the dialog opens (default on). */
   autoConnect: boolean;
   onToggleAutoConnect: () => void;
+  /** A stream is on the wire: the nudge and the baud lever wait for it — a
+   *  relative move or a reopened port mid-job would corrupt the job. */
+  busy?: boolean;
 }
 
 export function PlotterLinkStrip({
   format, unit, baud, native, ports, portsLoading, machineLabel,
-  onConnect, onDisconnect, onRescan, onTryBaud, onOpenMachine, autoConnect, onToggleAutoConnect,
+  onConnect, onDisconnect, onRescan, onTryBaud, onOpenMachine, autoConnect, onToggleAutoConnect, busy = false,
 }: PlotterLinkStripProps) {
   const t = useT();
   const conn = usePlotterConnect();
@@ -80,7 +83,7 @@ export function PlotterLinkStrip({
 
   return (
     <div
-      className="rounded border border-border bg-panel2/60 px-3 py-2 text-xs"
+      className="rounded border border-border bg-panel2/60 px-3 py-1 text-xs"
       role="region"
       aria-label={t('Cutter connection')}
       data-testid="plotter-link-strip"
@@ -132,7 +135,7 @@ export function PlotterLinkStrip({
                     ? t('No serial port found — plug the cutter in (USB) and power it on.')
                     : portsLine
                       ? `${t('Ports found')}: ${portsLine}`
-                      : t('Connect the cutter to jog, run a test cut or send over USB.')}
+                      : t('Plug in the cutter (USB), then Connect.')}
               </span>
             </>
           )}
@@ -164,7 +167,7 @@ export function PlotterLinkStrip({
               </>
             ) : (
               <>
-                <button type="button" className="btn-primary py-1! px-2! text-xs! flex items-center gap-1" onClick={nudge} data-testid="plotter-nudge">
+                <button type="button" className="btn-primary py-1! px-2! text-xs! flex items-center gap-1" onClick={nudge} disabled={busy} data-testid="plotter-nudge">
                   <Crosshair size={12} aria-hidden="true" />{t('Nudge the head')}
                 </button>
                 <button type="button" className="btn py-1! px-2! text-xs! flex items-center gap-1" onClick={() => setHelpOpen(!helpOpen)}>
@@ -245,7 +248,7 @@ export function PlotterLinkStrip({
             <span className="text-muted">{t('Now')} {baud} · {t('try another — the head should nudge each time')}:</span>
             <span className="flex flex-wrap gap-1" role="group" aria-label={t('Baud rates to try')}>
               {rates.slice(0, 5).map(b => (
-                <button key={b} type="button" className="btn py-0.5! px-1.5! text-[11px]! tabular-nums" onClick={() => onTryBaud(b)} data-testid={`plotter-try-baud-${b}`}>
+                <button key={b} type="button" className="btn py-0.5! px-1.5! text-[11px]! tabular-nums" onClick={() => onTryBaud(b)} disabled={busy} data-testid={`plotter-try-baud-${b}`}>
                   {b}
                 </button>
               ))}

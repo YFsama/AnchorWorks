@@ -35,6 +35,7 @@ import { DryRunUnsafeError, buildDryRun } from '../lib/plotterCalibration';
 import { PlotterCalibration } from './PlotterCalibration';
 import { PlotterJobProgress } from './PlotterStatusChip';
 import { plotterJobMonitor, usePlotterJob } from '../lib/plotterJobMonitor';
+import { getLastJob, rememberJob, type LastPlotterJob } from '../lib/plotterLastJob';
 import { connectCutter, disconnectCutter, reconnectAtBaud, usePlotterConnect } from '../lib/plotterConnectSession';
 import { chooseConnectPort, defaultBaudFor, initialBaud, suggestProfileForPort } from '../lib/plotterConnect';
 import { loadLastLink } from '../lib/plotterScan';
@@ -150,7 +151,9 @@ export function PlotterDialog() {
   const [codeView, setCodeView] = useState<CodeViewMode>('raw');
   const [busy, setBusy] = useState(false);
   // The last job that went out (this session) — what "Cut again" re-sends.
-  const [lastJob, setLastJob] = useState<{ payload: string } | null>(null);
+  // Remembered outside the component (plotterLastJob): the dialog unmounts
+  // when it closes, and the spoiled sheet is noticed with it closed.
+  const [lastJob, setLastJob] = useState<LastPlotterJob | null>(getLastJob);
   // Only to know whether the job card is already offering "Cut again" (its
   // `done` phase), so the footer does not say it twice.
   const jobPhase = usePlotterJob().phase;
@@ -987,7 +990,7 @@ export function PlotterDialog() {
       cuts: simulateMachineCode(format, payload, opts.unit).cuts,
       estimatedSeconds: kind === 'job' ? (stats.physicsSeconds ?? stats.seconds) : null,
     });
-    if (kind === 'job') setLastJob({ payload });
+    if (kind === 'job') { rememberJob(payload); setLastJob(getLastJob()); }
     const t0 = nowMs();
     try {
       await link.send(payload, {
@@ -2094,6 +2097,7 @@ export function PlotterDialog() {
   /** The troubleshoot panel's lever: the same port at another baud, then
    *  the nudge at once — the next answer has to be seen, not read. */
   const tryBaud = async (next: number) => {
+    if (busy) return; // never reopen the port under a running stream
     setBaud(next);
     await reconnectAtBaud(next, {
       format, baud: next, flowControl: flow, unit: opts.unit, paperHeightMm: canvasPaperHeightMm,
@@ -2172,7 +2176,7 @@ export function PlotterDialog() {
 
         {/* The machine bar — "is my cutter connected?" answered on every
             tab, in terms an operator can act on (see PlotterLinkStrip). */}
-        <div className="shrink-0 px-4 pt-3" data-plotter-sticky="link">
+        <div className="shrink-0 px-4 pt-1.5" data-plotter-sticky="link">
           <PlotterLinkStrip
             format={format}
             unit={opts.unit}
@@ -2188,6 +2192,7 @@ export function PlotterDialog() {
             onOpenMachine={() => setTab('machine')}
             autoConnect={autoConnect}
             onToggleAutoConnect={() => setAutoConnect(!autoConnect)}
+            busy={busy}
           />
         </div>
 
@@ -3545,7 +3550,7 @@ export function PlotterDialog() {
               Self-contained (PlotterCalibration.tsx); every send goes back
               through sendCalibration → streamJob → ensureLink. ---- */}
           {tab === 'calibrate' && (
-          <div className="px-4 py-3" role="tabpanel" aria-labelledby="plotter-tab-calibrate" data-plotter-pane="calibrate">
+          <div className="px-4 py-2" role="tabpanel" aria-labelledby="plotter-tab-calibrate" data-plotter-pane="calibrate">
             <PlotterCalibration
               opts={effectiveOpts}
               format={format}
@@ -3702,12 +3707,22 @@ export function PlotterDialog() {
             and the action row stay reachable on every tab, at any scroll
             position and window height. On the main line (home) the row is
             the operator's three buttons and the summary is the pane's own. */}
-        <div className="px-4 pb-4 shrink-0">
+        <div className="px-4 pb-3 shrink-0">
           {tab !== 'home' && (
             <>
-          <div className="text-[10px] text-muted mt-3 flex items-start gap-1.5 leading-relaxed">
-            <HardDriveDownload size={12} aria-hidden="true" className="mt-px shrink-0 text-success" />
-            <span>
+          {/* One line (the whole sentence is the tooltip): since 0.21 the
+              machine bar sits above the tabs, and at the 960×600 minimum
+              every row counts for the advanced panes' first card. */}
+          <div
+            className="text-[10px] text-muted mt-2 flex items-center gap-1.5"
+            title={native
+              ? t('Desktop app — direct USB sending is available.')
+              : webSerial
+                ? t('Save the .plt/.gcode file to open in your cutter software, or send straight over USB.')
+                : t('Save the file (works in any browser) and open it in your cutter software. Direct USB sending needs the desktop app or Chrome/Edge.')}
+          >
+            <HardDriveDownload size={12} aria-hidden="true" className="shrink-0 text-success" />
+            <span className="truncate">
               {native
                 ? t('Desktop app — direct USB sending is available.')
                 : webSerial
@@ -3715,10 +3730,15 @@ export function PlotterDialog() {
                   : t('Save the file (works in any browser) and open it in your cutter software. Direct USB sending needs the desktop app or Chrome/Edge.')}
             </span>
           </div>
-          <div className="mt-2 mb-2 rounded border border-accent2/40 bg-accent2/10 px-2 py-1.5 text-[10px] text-accent2 flex items-center gap-1.5 tabular-nums" title={t('Final output summary before Save or Send')}>
+          {/* One line; the whole summary is the tooltip (see the note above). */}
+          <div
+            className="mt-2 mb-2 rounded border border-accent2/40 bg-accent2/10 px-2 py-1 text-[10px] text-accent2 flex items-center gap-1.5 tabular-nums"
+            title={`${t('Final output summary before Save or Send')}: ${jobSummaryLabel}${transferEstimateLabel}`}
+            data-testid="plotter-summary"
+          >
             <Scissors size={12} aria-hidden="true" className="shrink-0" />
-            <span className="font-medium">{t('Ready to output')}:</span>
-            <span>{jobSummaryLabel}{transferEstimateLabel}</span>
+            <span className="font-medium shrink-0 whitespace-nowrap">{t('Ready to output')}:</span>
+            <span className="truncate">{jobSummaryLabel}{transferEstimateLabel}</span>
           </div>
             </>
           )}
@@ -3789,7 +3809,7 @@ export function PlotterDialog() {
             </div>
           ) : (
           <div
-            className="flex items-center gap-2 pt-3 border-t border-border"
+            className="flex items-center gap-2 pt-2 border-t border-border"
             role="group"
             aria-label={t('Plotter output actions')}
             aria-describedby="plotter-output-action-review-status"

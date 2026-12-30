@@ -134,11 +134,18 @@ const cutField = (dialog: Locator, labelText: string) => dialog.locator('[data-p
  */
 const CUT_OVERLAY = '#main-canvas canvas[data-cut-preview]';
 
-interface CanvasPreview { paths: number; mirror: boolean }
+interface CanvasPreview { paths: number; mirror: boolean; paper: number | null; placement: string | null }
 
 const readCanvasPreview = (page: Page): Promise<CanvasPreview | null> => page.evaluate((sel) => {
   const el = document.querySelector(sel);
-  return el ? { paths: Number(el.getAttribute('data-cut-preview')), mirror: el.getAttribute('data-cut-preview-mirror') === 'true' } : null;
+  if (!el) return null;
+  const paper = el.getAttribute('data-cut-preview-paper');
+  return {
+    paths: Number(el.getAttribute('data-cut-preview')),
+    mirror: el.getAttribute('data-cut-preview-mirror') === 'true',
+    paper: paper === null ? null : Number(paper),
+    placement: el.getAttribute('data-cut-preview-placement'),
+  };
 }, CUT_OVERLAY);
 
 interface CutPreviewPixels {
@@ -262,16 +269,16 @@ async function expectFooterClickable(dialog: Locator): Promise<void> {
 }
 
 test.describe('plotter dialog — Calibrate & test, job progress, canvas preview', () => {
-  test('① the tab reads Output → Cut settings → Calibrate & test → Machine; arrows reach it; cards and previews render', async ({ page }) => {
+  test('① the tab reads Cutting → Job & output → Cut settings → Calibrate & test → Machine & debug; arrows reach it; cards and previews render', async ({ page }) => {
     const errors = attachErrors(page);
     await setupSession(page);
     const dialog = await openPlotter(page);
 
     const tabs = dialog.locator('[role="tablist"][aria-label="Plotter sections"] [role="tab"]');
-    expect((await tabs.allTextContents()).map((s) => s.trim())).toEqual(['Output', 'Cut settings', 'Calibrate & test', 'Machine']);
+    expect((await tabs.allTextContents()).map((s) => s.trim())).toEqual(['Cutting', 'Job & output', 'Cut settings', 'Calibrate & test', 'Machine & debug']);
     await expect(dialog.locator('#plotter-tab-calibrate')).toHaveAttribute('tabindex', '-1');
 
-    // Keyboard: click Cut settings, then (→) Calibrate & test → (→) Machine → (←) back.
+    // Keyboard: click Cut settings, then (→) Calibrate & test → (→) Machine & debug → (←) back.
     await dialog.locator('#plotter-tab-cut').click();
     await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-cut');
     await page.keyboard.press('ArrowRight');
@@ -285,7 +292,7 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     await page.keyboard.press('End');
     await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-machine');
     await page.keyboard.press('Home');
-    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-output');
+    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-home');
 
     await gotoCalibrate(page, dialog);
     for (const id of ['blade', 'overcut', 'calculator', 'distance', 'dry-run', 'positioning', 'drift']) {
@@ -438,7 +445,7 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     expectNoPlotterErrors(errors);
   });
 
-  test('⑤ "Show on canvas": the store preview fills while on, and clears when switched off or the dialog closes', async ({ page }) => {
+  test('⑤ "Show on canvas": the store preview fills while on, clears when switched off — and outlives the dialog (0.21), with the canvas badge as its off switch', async ({ page }) => {
     const errors = attachErrors(page);
     await setupSession(page);
     expect(await readCanvasPreview(page)).toBeNull(); // nothing triggers it before the switch
@@ -449,33 +456,33 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     await expect(page.getByRole('button', { name: 'Zoom 50%', exact: true })).toBeVisible();
     const dialog = await openPlotter(page);
 
-    const toggle = dialog.locator('#plotter-show-on-canvas');
+    // The switch is on the Cutting tab (the main line); the same one as on Job & output.
+    const toggle = dialog.locator('[data-testid="plotter-home-show-on-canvas"]');
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(async () => (await readCanvasPreview(page))?.paths ?? 0).toBeGreaterThan(0);
-    // The rect drawn in the session: one cut path in document mm, not mirrored.
+    // The rect drawn in the session: one cut path in document mm, not mirrored, at the blade (the default).
     const preview = (await readCanvasPreview(page))!;
     expect(preview.paths).toBe(1);
     expect(preview.mirror).toBe(false);
+    expect(preview.placement).toBe('job');
+    expect(preview.paper).not.toBeNull();
+    expect(preview.paper).toBeGreaterThan(50);
     // …as the overlay draws it. Document mm = CSS px ÷ zoom ÷ 3.7795 px/mm.
     await expect.poll(async () => (await readCutPreviewPixels(page)) !== null).toBe(true);
     const px = (await readCutPreviewPixels(page))!;
     const mm = (css: number) => css / (0.5 * 3.7795);
-    // A 210 mm tall material band…
-    expect(Math.abs(mm(px.bandBottom - px.bandTop) - 210)).toBeLessThanOrEqual(1.5);
+    // A material band as long as the document (no longer a fixed 210 mm)…
+    expect(Math.abs(mm(px.bandBottom - px.bandTop) - preview.paper!)).toBeLessThanOrEqual(2);
     // …holding the 140 × 70 px rect the session drew (37 × 18.5 mm)…
     const w = mm(px.job.right - px.job.left), h = mm(px.job.bottom - px.job.top);
     expect(w).toBeGreaterThan(30);
     expect(w).toBeLessThan(45);
     expect(h).toBeGreaterThan(10);
     expect(h).toBeLessThan(25);
-    // …measured from a bottom-left origin: the L-guide leaves the machine
-    // origin on the band's BOTTOM rule and runs up the job's left edge.
-    expect(px.guideBelow).toBeGreaterThanOrEqual(40);
-    expect(px.guideBelow).toBeGreaterThanOrEqual(3 * px.guideAbove);
-    // …reaching that rule: the guide's lowest dash ends within a dash period (5 px) of it.
-    expect(px.bandBottom - px.guideLow).toBeLessThanOrEqual(8);
+    // …with the job's own corner ON the origin line (bottom-left origin → the band's bottom rule): "job at the blade".
+    expect(Math.abs(px.bandBottom - px.job.bottom)).toBeLessThanOrEqual(3);
     await shot(page, dialog, 'show-on-canvas-1440x900');
 
     // Off again → cleared at once.
@@ -483,12 +490,19 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     expect(await readCanvasPreview(page)).toBeNull();
 
-    // On, then the dialog is closed → the overlay must not outlive the dialog.
+    // On, then the dialog is closed → the overlay STAYS (the canvas is only visible now)…
     await toggle.click();
     await expect.poll(async () => (await readCanvasPreview(page))?.paths ?? 0).toBeGreaterThan(0);
+    await dialog.locator('#plotter-tab-output').click();
     await footer(dialog, 'Cancel').click();
     await expect(dialog).toBeHidden();
+    await expect.poll(async () => (await readCanvasPreview(page))?.paths ?? -1).toBe(1);
+    // …says what it is, and goes away from its own badge on the canvas.
+    const badge = page.locator('[data-testid="cut-preview-badge"]');
+    await expect(badge).toBeVisible();
+    await page.locator('[data-testid="cut-preview-hide"]').click();
     await expect.poll(async () => (await readCanvasPreview(page))?.paths ?? -1).toBe(-1);
+    await expect(badge).toHaveCount(0);
     expectNoPlotterErrors(errors);
   });
 
@@ -502,11 +516,13 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     for (let i = 0; i < 10; i++) rects.push([-330 + (i % 5) * 135, -110 + Math.floor(i / 5) * 120, 110, 90]);
     await setupSession(page, rects);
     const dialog = await openPlotter(page);
+    // The legacy footer's Send via USB lives on Job & output since 0.21 (the Cutting tab has Start cut).
+    await dialog.locator('#plotter-tab-output').click();
 
     await footer(dialog, 'Send via USB').click();
     // Connecting on demand (chooser → fake port → area query), then the stream.
     await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', 'sending', { timeout: 10_000 });
-    await expect(jobCard(dialog)).toContainText(/Sending \d+\/\d+ B \(\d+%\)/);
+    await expect(jobCard(dialog)).toContainText(/Sending to the cutter…\s*\d+\/\d+ B \(\d+%\)/);
     await expect(jobCard(dialog)).toContainText('elapsed');
     await expect(jobCard(dialog)).toContainText('paths');
     await expect(dialog.getByRole('button', { name: 'Stop job', exact: true })).toBeEnabled();
@@ -514,7 +530,7 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
 
     // Transfer finished: the machine has not said anything yet — this is NOT "complete".
     await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', 'sent', { timeout: 15_000 });
-    await expect(jobCard(dialog)).toContainText('Sent — the machine may still be running');
+    await expect(jobCard(dialog)).toContainText('All data sent — the machine is cutting');
     await expect(dialog.getByText(/Cut complete/)).toHaveCount(0);
     await expect(page.getByText(/Cut complete/)).toHaveCount(0);
     await shot(page, dialog, 'progress-sent-1440x900');
@@ -526,10 +542,10 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     await expect(chipEl).toBeVisible();
     await expect(chipEl).not.toHaveAttribute('data-plotter-job', 'idle', { timeout: 500 });
     await expect(chipEl).toHaveAttribute('data-plotter-job', /sent|unwatched/);
-    await expect(chipEl).toContainText(/Cutting…|Sent — watch by eye/);
+    await expect(chipEl).toContainText(/Cutting…|no progress report/);
     // The fake port never answers status polls: after two silent polls the watch gives up honestly.
     await expect(chipEl).toHaveAttribute('data-plotter-job', 'unwatched', { timeout: 15_000 });
-    await expect(chipEl.getByTitle(/does not report status/)).toBeVisible();
+    await expect(chipEl.getByTitle(/does not report progress/)).toBeVisible();
     await expect(page.getByText(/Cut complete/)).toHaveCount(0);
     await page.screenshot({ path: `${SHOTS}/chip-unwatched-1440x900.png` });
     expectNoPlotterErrors(errors);

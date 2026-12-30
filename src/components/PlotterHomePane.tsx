@@ -77,7 +77,9 @@ export function PlotterHomePane({
         {/* ---- Left: where it will cut. ---- */}
         <section aria-label={t('Placement')} className="min-w-0">
           <div className="field-label mb-1">{t('Where it will cut')}</div>
-          <div className="h-[230px] rounded border border-border bg-panel px-2 pt-2 pb-1 flex flex-col">
+          {/* Shorter picture on a narrow window (one column there): the
+              settings should still start on the first screen at 960×600. */}
+          <div className="h-[170px] min-[1000px]:h-[230px] rounded border border-border bg-panel px-2 pt-2 pb-1 flex flex-col">
             {hasPaths ? (
               <PlotterPlacement
                 className="min-h-0 flex-1"
@@ -226,6 +228,16 @@ export function PlotterHomePane({
                 );
               })}
             </div>
+            {/* Optical registration reads marks where they were printed:
+                a job moved onto the blade no longer sits under them. */}
+            {opts.arms && placement === 'job' && (
+              <div className="text-[10px] text-warning" data-testid="plotter-home-arms-note">
+                {t('Registration marks (ARMS) expect the job at its page position.')}{' '}
+                <button type="button" className="underline underline-offset-2 hover:text-ink" onClick={() => setOpts(o => ({ ...o, placement: 'page' }))}>
+                  {t('Use the page position')}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">

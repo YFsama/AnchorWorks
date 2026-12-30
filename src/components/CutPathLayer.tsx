@@ -131,10 +131,12 @@ export function CutPathLayer() {
       }}
       aria-hidden="true"
       // Observability hook: the overlay announces the preview it is showing
-      // (path count; mirroring) on the element itself — nothing when there is
-      // no preview.
+      // (path count; mirroring; the material length and the placement it was
+      // drawn for) on the element itself — nothing when there is no preview.
       data-cut-preview={preview ? preview.paths.length : undefined}
       data-cut-preview-mirror={preview?.mirror ? 'true' : undefined}
+      data-cut-preview-paper={preview ? preview.paperHeightMm : undefined}
+      data-cut-preview-placement={preview?.placement ?? undefined}
     />
   );
 }

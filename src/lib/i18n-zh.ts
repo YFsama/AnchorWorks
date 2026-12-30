@@ -1195,7 +1195,7 @@ export const zhDict: Record<string, string> = {
   "Nothing was sent. Connect the plotter with a USB cable, power it on, then rescan and try again.": "未发送任何内容。请用 USB 线连接刻字机并开机，然后重新扫描后再试。",
   "Nothing was sent. Pick the cutter’s serial port here, or use Save File instead.": "未发送任何内容。请在这里选择刻字机的串口，或改用“保存文件”。",
   "Port selection cancelled": "已取消选择串口",
-  "Connect the cutter to jog, run a test cut or send over USB.": "连接刻字机后即可点动、测试切割或通过 USB 发送。",
+  "Plug in the cutter (USB), then Connect.": "插上刻字机（USB），然后点“连接刻字机”。",
   "Jog & origin": "点动与原点",
   "Select the cutter’s serial port in the browser dialog to continue.": "请在弹出的浏览器对话框中选择刻字机的串口。",
   "Machine setup": "机器设置",
@@ -4375,4 +4375,10 @@ export const zhDict: Record<string, string> = {
   "try another — the head should nudge each time": "换一个试试——每次刀头都应该动一下",
   "Baud rates to try": "可尝试的波特率",
   "Powered on, the ONLINE light on, the cutter set to HP-GL / plotter mode on its panel.": "机器已开机、联机灯亮，面板已设为 HP-GL 模式。",
+  // ---- the status-bar chip and the console's connect log ----
+  "All data sent. This machine does not report progress — the cut is done when the head stops.": "数据已全部发送。这台机器不回报进度——刀头停下即为刻完。",
+  "All data sent — this machine does not report progress. It is done when the head stops.": "数据已全部发送——这台机器不回报进度。刀头停下即为刻完。",
+  "The machine answered — link verified.": "机器已应答——连接已确认。",
+  "Registration marks (ARMS) expect the job at its page position.": "对位标记（ARMS）要求图案按页面位置刻。",
+  "Use the page position": "改用页面位置",
 };
