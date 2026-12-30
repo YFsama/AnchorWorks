@@ -57,8 +57,9 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - **Copies and gap** (`replicateJob`): the job repeated along the material in
   one output; **material width and length**: the length follows the document
   height until the operator types their own (before: a fixed 210 mm page for
-  the Y flip), a known width flags a job that would run off the material in
-  the picture, on the canvas and before it is sent.
+  the Y flip); a known width flags a job that would run off the material —
+  copies included — in the picture and on the canvas, and *Start cut* / *Send
+  via USB* ask before sending one (*Outside the material* → *Cut anyway*).
 - **Show on canvas outlives the dialog**: the overlay (cut lines, start point
   at the job's corner, the material with its far edge) stays on the main
   canvas after the dialog closes — the modal covers the canvas while open —
@@ -72,13 +73,16 @@ project adheres to [Semantic Versioning](https://semver.org/).
   *Cut anyway*), no longer `window.confirm`.
 - *"Nothing to cut yet" is no dead end*: the empty state offers *Generate a
   cut outline…*, which opens the Cut Contour dialog in the plotter's place.
-  *Test cut* needs no artwork.
+  *Test cut* needs no artwork, and is cut like a job: at the blade under job
+  placement, 10 mm in from the origin under page placement — never resetting
+  the machine (`IN;`) and never feeding the sheet, like every *Calibrate &
+  test* pattern.
 - **Chinese terminology, one word per thing**: 刻字机 for the cutter (never
   绘图仪 / 刻绘机 / 切割机; pen plotters keep 笔式绘图仪), 刀偏 for blade
   offset (never 刀尖偏摆), 刀压 for blade force (never 压力), 机器指令类型 for
-  dialect (never 方言) — guarded by a test over every cutter surface; 110 new
-  zh entries for the Cutting tab, machine bar and job card, 15 dead keys
-  removed.
+  dialect (never 方言) — guarded by a test over every cutter surface, as is
+  the rule that every string on those surfaces has a Chinese entry (117 more
+  entries for the Cutting tab, machine bar and job card; dead keys removed).
 
 ### Changed
 - The dialog is 880 px wide; the status-bar chip follows the same three-state
@@ -92,9 +96,28 @@ project adheres to [Semantic Versioning](https://semver.org/).
   UI): off, an origin set from the app's *Set origin* is kept.
 
 ### Fixed
+- *Test cut* and *Force test* went 10 mm in from the far end of the page —
+  with a 297 mm material, a 270 mm trip up the sheet for a 20 mm square —
+  and sent `IN;` three times (which on an HP-GL plotter throws away the
+  origin set on the panel) and `!PG;` (the sheet feeds). Both are placed
+  like a job now and leave machine and sheet alone; the force strip was also
+  authored in mm but scaled as inches.
+- *Cut again* bypassed the "nothing to output" guard: with every colour
+  muted after a job it still sent the old job, muted colour and all.
+- *Disconnect* and *Jog & origin* (machine bar and status chip) were
+  clickable while a job was on the wire; closing a CH340 / grbl line mid-cut
+  can reset the controller.
+- "Connecting…" could last for good: backing out during an attempt left the
+  bar there (it now settles to *Not connected*, with *Cancel* while
+  connecting), and in the desktop shell a port that does not open within ten
+  seconds ends in a readable error with *Retry* — a serial adapter's driver
+  can sit on the open for good.
+- Connecting a real port while the virtual plotter was up read "already
+  open" and never reached the machine; the rehearsal now ends first.
 - The nudge and every jog leave the plotter in absolute mode (`PA;` after the
   relative move), so a "move to coordinates" typed right after a nudge no
   longer travels relatively.
+- The preflight confirm lists every error-level finding, not only the first.
 - The canvas overlay's material band starts at the origin's X line (the job's
   corner under job placement), not at document x = 0.
 

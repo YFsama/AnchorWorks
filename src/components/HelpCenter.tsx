@@ -2471,10 +2471,12 @@ function buildTopics(t: (k: string) => string): Topic[] {
             never answer a query. Press <strong>Nudge the head</strong>: the
             carriage moves 3 mm right and back, blade up.{' '}
             <strong>Yes, it moved</strong> turns the bar green — connected.{' '}
-            <strong>No</strong> opens the troubleshoot steps: port, open, baud
-            rate (try another — the head should nudge each time), power and
-            ONLINE light. Green means the machine answered, or you saw it
-            move — never merely “the port opened”.
+            <strong>No, it did not move</strong> opens the troubleshoot steps:
+            port, open, baud rate (try another — the head should nudge each
+            time), power and ONLINE light. Green means the machine answered,
+            or you saw it move — never merely “the port opened”. A port that
+            is slow to open gets ten seconds; then the bar says so and offers{' '}
+            <strong>Retry</strong>.
           </P>
           <P>
             <strong>Auto-connect</strong> (on by default) reconnects to the
@@ -2494,7 +2496,9 @@ function buildTopics(t: (k: string) => string): Topic[] {
             page-true work. <strong>Mirror (HTV)</strong> flips the job for
             heat-transfer vinyl; <strong>Copies</strong> and <strong>Gap</strong>{' '}
             repeat it along the material; a known <strong>Material width</strong>{' '}
-            flags a job that would run off the roll before anything is sent.
+            flags a job that would run off the roll — copies included — in the
+            picture and on the canvas, and <strong>Start cut</strong> asks
+            before sending one.
           </P>
           <P>
             <strong>Show on canvas</strong> draws the cut lines, the start
@@ -2506,8 +2510,10 @@ function buildTopics(t: (k: string) => string): Topic[] {
           <P>
             Pick a material to load its settings, or set <strong>Speed</strong>{' '}
             and <strong>Blade force</strong> directly (0 leaves it to the
-            machine panel). <strong>Test cut</strong> cuts a small pattern on
-            scrap to check the pressure before the real job;{' '}
+            machine panel). <strong>Test cut</strong> cuts a 20 mm square with
+            a triangle inside, right at the blade — on scrap, to check the
+            pressure before the real job. It never resets the machine and
+            never feeds the sheet, so the origin you just set survives it.{' '}
             <strong>Move head / set origin</strong> opens the positioning card.
           </P>
           <H>While it cuts</H>
