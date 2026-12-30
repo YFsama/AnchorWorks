@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { X, Download, Loader2, Scissors, Crosshair, Code2, Eye, Image as ImageIcon, Usb, HardDriveDownload, FlipHorizontal2, Route, SquareDashed, Clock, Ruler, FlaskConical, Search, Play, FolderOpen, ChevronDown, Layers, Network, Save, Trash2, Upload, ScanSearch, Zap, Plug, Move } from 'lucide-react';
+import { X, Download, Loader2, Scissors, Crosshair, Code2, Eye, Image as ImageIcon, Usb, HardDriveDownload, FlipHorizontal2, Route, SquareDashed, Clock, Ruler, FlaskConical, Search, Play, FolderOpen, ChevronDown, Layers, Network, Save, Trash2, Upload, ScanSearch, Zap, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import { useEditor, type CutPath } from '../store/editor';
 import { buildForceTest, buildPlotterOutput, buildTestCut, defaultPlotterOptions, listSerialPorts, loadPlotterPrefs, savePlotterPrefs, svgToPolylines, applyDriftToPolylines, type HpglDialect, type NativeSerialPort, type PlotterOptions } from '../lib/plotter';
 import { driftPreviewAt } from '../lib/cutDrift';
@@ -30,11 +30,18 @@ import { useFocusRestore } from '../lib/hooks/useFocusRestore';
 import { CutPreview } from './CutPreview';
 import { PlotterConsole } from './PlotterConsole';
 import { AnnotatedCode, MachineSim } from './PlotterCodeViews';
-import { computeCanvasCutPreview, paperHeightToMm, toCanvasCutPreview } from '../lib/cutPreview';
+import { computeCanvasCutPreview, isCanvasPreviewWanted, paperHeightToMm, setCanvasPreviewWanted, toCanvasCutPreview } from '../lib/cutPreview';
 import { DryRunUnsafeError, buildDryRun } from '../lib/plotterCalibration';
 import { PlotterCalibration } from './PlotterCalibration';
 import { PlotterJobProgress } from './PlotterStatusChip';
-import { plotterJobMonitor } from '../lib/plotterJobMonitor';
+import { plotterJobMonitor, usePlotterJob } from '../lib/plotterJobMonitor';
+import { connectCutter, disconnectCutter, reconnectAtBaud, usePlotterConnect } from '../lib/plotterConnectSession';
+import { chooseConnectPort, defaultBaudFor, initialBaud, suggestProfileForPort } from '../lib/plotterConnect';
+import { loadLastLink } from '../lib/plotterScan';
+import { describeLinkGate, type PlotterLinkGate } from '../lib/plotterGate';
+import { PlotterLinkStrip } from './PlotterLinkStrip';
+import { PlotterHomePane } from './PlotterHomePane';
+import { ORIGIN_OPTIONS } from './plotterHomeOptions';
 
 const OVERCUT_PRESETS_MM = [0, 0.1, 0.2, 0.3, 0.5, 1];
 const BLADE_OFFSET_PRESETS_MM = [0, 0.25, 0.5];
@@ -57,10 +64,6 @@ const HPGL_DIALECT_OPTIONS: Array<{ value: HpglDialect; label: string }> = [
   { value: 'roland-camm', label: 'Roland CAMM (TB / CT / !PG)' },
   { value: 'graphtec-fc', label: 'Graphtec FC (FS / VS)' },
 ];
-const ORIGIN_OPTIONS = [
-  { value: 'top-left', bottomLeft: false, label: 'Top-left origin', title: 'Use screen-style top-left origin.' },
-  { value: 'bottom-left', bottomLeft: true, label: 'Bottom-left origin', title: 'Use CNC-style bottom-left origin.' },
-] as const;
 const BRIDGE_PRESETS = [
   { value: 'none', label: 'None', count: 0, gap: 1 },
   { value: 'light', label: 'Light', count: 2, gap: 0.6 },
@@ -97,16 +100,16 @@ const CUT_STRATEGY_OPTIONS = [
 const PREVIEW_MODES = ['outline', 'code'] as const;
 type PreviewMode = typeof PREVIEW_MODES[number];
 /** Dialog sections. Array order is display order AND the tablist's arrow-key
- *  roaming order — workflow order: Output (preview + send) first, then Cut
- *  settings, then Calibrate & test (blade / distance / positioning tests),
- *  then Machine (connection / positioning / setup / diagnostics).
- *  Ids (`plotter-tab-<id>`) are stable hooks for tests and helpers; one pane
- *  mounts at a time. */
-const PLOTTER_TABS = ['output', 'cut', 'calibrate', 'machine'] as const;
+ *  roaming order. Since 0.21 the first tab is the operator's main line —
+ *  Cut (connect → see where it cuts → start) — and the former four pages
+ *  follow as the advanced surfaces: Output (job and preview), Cut settings,
+ *  Calibrate & test, Machine (connection / positioning / setup /
+ *  diagnostics). Ids (`plotter-tab-<id>`) are stable hooks for tests and
+ *  helpers; one pane mounts at a time. */
+const PLOTTER_TABS = ['home', 'output', 'cut', 'calibrate', 'machine'] as const;
 type PlotterTab = typeof PLOTTER_TABS[number];
-/** The tab every open lands on, connected or not: the operator opens this
- *  dialog to check the cut preview, so that is the first thing shown. */
-const LANDING_TAB: PlotterTab = 'output';
+/** The tab every open lands on, connected or not: the main line. */
+const LANDING_TAB: PlotterTab = 'home';
 /** Code-tab sub-views: raw text / per-statement explanation / animated
  *  replay of the machine code itself (see PlotterCodeViews.tsx). */
 const CODE_VIEW_OPTIONS = [
@@ -124,43 +127,10 @@ const nowMs = (): number => Date.now();
 
 /* ---- Connect-on-demand guard ----
  * One place decides whether the cutter link is up and, when it is not, what
- * the operator sees. Every send (job, test cut, force / corner / laser test,
- * per-layer job) funnels through the dialog's streamJob → ensureLink, so no
- * button carries its own "is it connected?" branch. */
-
-/** Why a send did not go out while the link was down. Mirrors
- *  LinkOpenErrorCode (plotterLink.ts) plus `busy`. */
-type PlotterLinkGate =
-  | 'cancelled' | 'no-port' | 'pick-port' | 'unavailable' | 'open-failed' | 'busy';
-
-interface LinkGateHint {
-  kind: 'info' | 'warn' | 'error';
-  /** Toast title. */
-  title: string;
-  /** Toast body — the next step, in plain words (never a raw DOMException). */
-  message: string;
-}
-
-/** Operator-facing hint for a failed link gate. Pure: no React, no I/O —
- *  the caller wraps both strings in t(). `detail` is the transport's own
- *  readable reason and is only used where it helps (several ports / an open
- *  failure); a dismissed chooser never echoes the browser's raw text. */
-function describeLinkGate(gate: PlotterLinkGate, detail = ''): LinkGateHint {
-  switch (gate) {
-    case 'cancelled':
-      return { kind: 'info', title: 'Port selection cancelled', message: 'Nothing was sent. Pick the cutter’s serial port here, or use Save File instead.' };
-    case 'no-port':
-      return { kind: 'warn', title: 'No serial ports detected', message: 'Nothing was sent. Connect the plotter with a USB cable, power it on, then rescan and try again.' };
-    case 'pick-port':
-      return { kind: 'warn', title: 'Multiple serial ports detected', message: detail || 'Pick the plotter’s port first.' };
-    case 'unavailable':
-      return { kind: 'warn', title: 'Direct USB sending unavailable', message: 'Direct USB sending needs the desktop app or Chrome/Edge over HTTPS / localhost. Use Save File instead.' };
-    case 'busy':
-      return { kind: 'info', title: 'Connecting…', message: 'A connection attempt is already running — wait for it to finish, then try again.' };
-    default:
-      return { kind: 'error', title: 'Could not open the serial port', message: detail || 'Nothing was sent. Check the cable and power, then try again.' };
-  }
-}
+ * the operator sees (plotterGate.ts, shared with the status-bar chip). Every
+ * send (job, test cut, force / corner / laser test, per-layer job) funnels
+ * through the dialog's streamJob → ensureLink, so no button carries its own
+ * "is it connected?" branch. */
 
 export function PlotterDialog() {
   const t = useT();
@@ -179,11 +149,23 @@ export function PlotterDialog() {
   // Code-tab sub-view: raw text / annotated statements / animated replay.
   const [codeView, setCodeView] = useState<CodeViewMode>('raw');
   const [busy, setBusy] = useState(false);
+  // The last job that went out (this session) — what "Cut again" re-sends.
+  const [lastJob, setLastJob] = useState<{ payload: string } | null>(null);
+  // Only to know whether the job card is already offering "Cut again" (its
+  // `done` phase), so the footer does not say it twice.
+  const jobPhase = usePlotterJob().phase;
   // Shared persistent serial link — kept open across dialog reopens so the
   // console log, connection, and jog state survive a close/reopen cycle.
   const link = getSharedPlotterLink();
-  const [baud, setBaud] = useState(savedPrefs.baud ?? 115200);
+  // Baud: a rate the operator picked is kept; one an older build saved as
+  // its blanket default (115200) is not — see initialBaud. Follows the
+  // format / profile until the operator sets it themselves.
+  const [baud, setBaudState] = useState(() => initialBaud(savedPrefs.baud, { format: savedPrefs.format ?? 'hpgl', profileId: savedPrefs.profileId, manual: savedPrefs.baudManual }));
+  const [baudManual, setBaudManual] = useState(!!savedPrefs.baudManual);
   const [flow, setFlow] = useState<FlowControl>(savedPrefs.flowControl ?? 'none');
+  // Reconnect to the last machine when the dialog opens (default on).
+  const [autoConnect, setAutoConnect] = useState(savedPrefs.autoConnect !== false);
+  const connectState = usePlotterConnect();
   const [jobProgress, setJobProgress] = useState<{ sent: number; total: number; eta: number | null } | null>(null);
   // True while the operator paused the running job stream (see togglePauseJob).
   const [jobPaused, setJobPaused] = useState(false);
@@ -206,8 +188,16 @@ export function PlotterDialog() {
   const [showStart, setShowStart] = useState(false);
   const [showDims, setShowDims] = useState(false);
   // "Show on canvas": mirror the cut preview onto the main canvas (store
-  // canvasCutPreview, drawn by CutPathLayer) while the dialog is open.
-  const [showOnCanvas, setShowOnCanvas] = useState(false);
+  // canvasCutPreview, drawn by CutPathLayer). Unlike before 0.21 it stays
+  // after the dialog closes — the modal covers the canvas while it is open —
+  // and is cleared only when the switch goes off (here or on the canvas's
+  // own badge). The switch is cutPreview.ts's flag, so both agree.
+  const [showOnCanvas, setShowOnCanvasState] = useState(isCanvasPreviewWanted);
+  const setShowOnCanvas = (on: boolean) => {
+    setCanvasPreviewWanted(on);
+    setShowOnCanvasState(on);
+    if (!on) useEditor.getState().setCanvasCutPreview(null);
+  };
   // Registration-mark recipe: shape + arm/shape size in mm (cutContour).
   const [markStyle, setMarkStyle] = useState<RegMarkStyle>('L');
   const [markArm, setMarkArm] = useState(10);
@@ -296,8 +286,14 @@ export function PlotterDialog() {
 
   // Round-trip the machine settings whenever any of them change.
   useEffect(() => {
-    savePlotterPrefs({ opts, format, materialId, baud, flowControl: flow, lastPort: selectedPort, profileId });
-  }, [opts, format, materialId, baud, flow, selectedPort, profileId]);
+    savePlotterPrefs({ opts, format, materialId, baud, flowControl: flow, lastPort: selectedPort, profileId, baudManual, autoConnect });
+  }, [opts, format, materialId, baud, flow, selectedPort, profileId, baudManual, autoConnect]);
+
+  /** Baud chosen by the operator: kept from then on, whatever it is. */
+  const setBaud = (value: number) => { setBaudManual(true); setBaudState(value); };
+  /** A baud the dialog chose for the operator (profile default, a probe's
+   *  finding): not theirs, so a later profile / format may still move it. */
+  const setBaudAuto = (value: number) => { setBaudManual(false); setBaudState(value); };
 
   // Open-time landing tab: always Output (LANDING_TAB) — the preview is why
   // the dialog gets opened, link or no link; connecting is one click away on
@@ -331,9 +327,16 @@ export function PlotterDialog() {
         ? { spindle: { ...o.spindle, ...(id === 'grbl-laser' ? { laserMode: true } : { laserMode: false }) } }
         : {}),
     }));
-    setBaud(p.baud);
+    setBaudAuto(p.baud);
     setFlow(p.flowControl);
     setFormat(p.dialect ? 'hpgl' : 'gcode');
+  };
+
+  /** Format chosen by hand: a baud the operator never set follows it
+   *  (HP-GL cutters 9600, grbl 115200 — or the profile's own rate). */
+  const changeFormat = (next: 'gcode' | 'hpgl') => {
+    setFormat(next);
+    if (!baudManual) setBaudAuto(defaultBaudFor(next, profileId));
   };
 
   // Snapshot / restore the full cutter setup — backs the console's saved
@@ -457,19 +460,39 @@ export function PlotterDialog() {
   }, [cutPathCount, activePaths, opts.curveTolerance, opts.drift]);
 
   // Canvas cut-preview overlay: written from an effect (never during
-  // render), recomputed when the preview geometry or one of the three
-  // document → machine mapping settings changes, and cleared when the
-  // switch goes off and when the dialog unmounts.
+  // render), recomputed when the preview geometry or one of the document →
+  // machine mapping settings changes. It is NOT cleared on unmount: the
+  // overlay stays on the canvas after the dialog closes (see setShowOnCanvas).
   const setCanvasCutPreview = useEditor(s => s.setCanvasCutPreview);
-  const canvasPaperHeightMm = paperHeightToMm(opts.paperHeightUnits, opts.unit);
+  // Page / material length: the document's height until the operator types
+  // their own. Derived, never an effect: the generator, the lint context,
+  // the calibration patterns and this overlay all read the same number.
+  const doc = useEditor(s => s.doc);
+  const docHeightMm = useMemo(() => {
+    const h = Number(doc.height);
+    if (!Number.isFinite(h) || h <= 0) return paperHeightToMm(opts.paperHeightUnits, opts.unit);
+    if (doc.unit === 'mm') return h;
+    if (doc.unit === 'in') return h * 25.4;
+    return h / (Number(doc.dpi) > 0 ? Number(doc.dpi) : 96) * 25.4;
+    // opts is deliberately not a dep: only a manual length reads it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc]);
+  const canvasPaperHeightMm = opts.paperHeightManual
+    ? paperHeightToMm(opts.paperHeightUnits, opts.unit)
+    : Math.max(1, Math.round(docHeightMm * 10) / 10);
+  const materialWidthMm = opts.materialWidthUnits && opts.materialWidthUnits > 0
+    ? (opts.unit === 'mm' ? opts.materialWidthUnits : opts.materialWidthUnits * 25.4)
+    : null;
   useEffect(() => {
-    if (!open || !showOnCanvas) return;
+    if (!showOnCanvas) return;
     setCanvasCutPreview(toCanvasCutPreview(
       computeCanvasCutPreview({ mutedColors, curveTolerance: opts.curveTolerance, drift: opts.drift }),
-      { originBottomLeft: opts.originBottomLeft, paperHeightMm: canvasPaperHeightMm, mirror: opts.mirror },
+      {
+        originBottomLeft: opts.originBottomLeft, paperHeightMm: canvasPaperHeightMm, mirror: opts.mirror,
+        placement: opts.placement ?? 'job', materialWidthMm,
+      },
     ));
-    return () => { setCanvasCutPreview(null); };
-  }, [open, showOnCanvas, setCanvasCutPreview, previewPaths, mutedColors, opts.curveTolerance, opts.drift, opts.originBottomLeft, canvasPaperHeightMm, opts.mirror]);
+  }, [open, showOnCanvas, setCanvasCutPreview, previewPaths, mutedColors, opts.curveTolerance, opts.drift, opts.originBottomLeft, canvasPaperHeightMm, materialWidthMm, opts.placement, opts.mirror]);
 
   // Live job estimate — the numbers a sign shop checks before feeding a
   // metre of vinyl. Built in mm-space from the cut paths (passes expanded),
@@ -477,9 +500,6 @@ export function PlotterDialog() {
   const native = isTauri();
   const webSerial = typeof navigator !== 'undefined' && 'serial' in navigator;
   const canSend = native || webSerial;
-  // "Is the cutter linked?" — read once per render; every send goes through
-  // ensureLink (below), never through a per-button copy of this test.
-  const connected = link.status === 'connected';
 
   const refreshSerialPorts = useCallback(async () => {
     if (!native) return;
@@ -500,7 +520,7 @@ export function PlotterDialog() {
     } finally {
       setPortsLoading(false);
     }
-  }, [native]);
+  }, [native, setSelectedPort]);
 
   useEffect(() => {
     if (!open || !native) return;
@@ -572,6 +592,44 @@ export function PlotterDialog() {
     // without refactoring); the numbers agree when both offsets are 0.
   }, [previewPaths, opts.optimize, opts.feedRate, opts.travelRate, opts.unit, opts.overcutMm, opts.bladeOffsetMm, currentMaterial]);
 
+  // Opening the dialog reconnects to the last machine by itself — on the
+  // desktop, and in the browser only for a port it is already authorized
+  // for (no chooser may appear unasked). Quietly: the session opens the
+  // line and asks one question, nothing more. Once per open; a port that is
+  // not there any more is not an error, just "not connected".
+  // (Hooks: must stay above the `if (!open) return null` early return.)
+  const autoTriedRef = useRef(false);
+  useEffect(() => { if (!open) autoTriedRef.current = false; }, [open]);
+  useEffect(() => {
+    if (!open || !autoConnect || simSelected || autoTriedRef.current) return;
+    if (link.status === 'connected' || link.status === 'connecting') return;
+    const last = loadLastLink();
+    if (!last) return;
+    if (native && nativePorts.length === 0) return; // not listed yet, or nothing plugged in
+    autoTriedRef.current = true;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          if (native) {
+            if (!nativePorts.some(p => p.path === last.port)) return;
+          } else {
+            const serial = (navigator as Navigator & { serial?: { getPorts?: () => Promise<unknown[]> } }).serial;
+            const granted = (await serial?.getPorts?.().catch(() => [])) ?? [];
+            if (granted.length !== 1) return;
+          }
+          await connectCutter({
+            format, baud: baudManual ? baud : last.baud, flowControl: flow, unit: opts.unit, paperHeightMm: canvasPaperHeightMm,
+            portPath: native ? last.port : undefined, auto: true,
+          });
+        } catch {
+          /* an automatic attempt never complains — the bar says "not connected" */
+        }
+      })();
+    }, 0);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, autoConnect, simSelected, native, nativePorts.length, link.status]);
+
   // Escape close — capture phase, consistent with other dialogs.
   useEscapeClose(open, close);
   useFocusRestore(open);
@@ -610,7 +668,15 @@ export function PlotterDialog() {
   // block below is the only thing effectiveOpts conditionally removes,
   // so a stale prefs blob or a format switch to G-code can never claim
   // ARMS it isn't sending.
-  const effectiveOpts: PlotterOptions = armsActive ? opts : { ...opts, arms: undefined };
+  // What actually goes to the machine: the operator's options with the page
+  // length resolved (the document's height until they type their own) and
+  // ARMS stripped when it cannot apply — a stale prefs blob or a format
+  // switch to G-code can then never claim ARMS it isn't sending.
+  const effectiveOpts: PlotterOptions = {
+    ...opts,
+    paperHeightUnits: opts.unit === 'mm' ? canvasPaperHeightMm : canvasPaperHeightMm / 25.4,
+    ...(armsActive ? {} : { arms: undefined }),
+  };
   const buildOut = () => buildPlotterOutput(format, effectiveOpts, overrideCuts);
   /** GenerateHPGL throws when ARMS is armed against a non-Graphtec dialect —
    *  surface the message and return null so the caller skips the action. */
@@ -627,7 +693,7 @@ export function PlotterDialog() {
   const lintContext = {
     unit: opts.unit,
     originBottomLeft: opts.originBottomLeft,
-    paperHeightUnits: opts.paperHeightUnits,
+    paperHeightUnits: effectiveOpts.paperHeightUnits,
     penDownZ: opts.penDownZ,
     penUpZ: opts.penUpZ,
   };
@@ -910,14 +976,18 @@ export function PlotterDialog() {
     // pen-down paths in cut order. It owns everything after the transfer.
     // The id it hands back tags this send, so only THIS send's completion
     // ends the transfer phase — a status query, a jog or a pause snippet on
-    // the same link does not.
+    // the same link does not. The cut-time estimate rides along: for a
+    // machine that reports nothing it is the only "how long left" there is
+    // (a test cut has none).
     const jobId = plotterJobMonitor.start({
       total: bytes,
       kind,
       format,
       unit: opts.unit,
       cuts: simulateMachineCode(format, payload, opts.unit).cuts,
+      estimatedSeconds: kind === 'job' ? (stats.physicsSeconds ?? stats.seconds) : null,
     });
+    if (kind === 'job') setLastJob({ payload });
     const t0 = nowMs();
     try {
       await link.send(payload, {
@@ -932,7 +1002,10 @@ export function PlotterDialog() {
         // Stop safely: pen up (HP-GL) / feed hold (grbl) as a best effort.
         // pauseImmune so the snippet goes out even mid-pause.
         await link.send(buildAbortSnippet(format), { pauseImmune: true }).catch(() => undefined);
-        toast.warn(t('Job cancelled — blade raised'));
+        // Honest about what a stop can and cannot do: whatever the machine
+        // already took into its buffer it will cut; the panel is the only
+        // instant halt.
+        toast.warn(t('Stopped sending and raised the blade. The machine may still finish what is already in its buffer — press Pause / Stop on the panel to halt it at once.'), { title: t('Job stopped') });
         logJob('aborted', (nowMs() - t0) / 1000, link.describe());
       } else {
         toast.error((e as Error).message);
@@ -975,22 +1048,62 @@ export function PlotterDialog() {
     // the exact bytes about to ship and confirm on ERROR-level problems.
     const payload = code || safeGenerate(buildOut);
     if (payload === null) return;
-    const check = lintJob(format, payload, lintContext);
-    if (check.issues.some(i => i.severity === 'error')) {
-      const first = check.issues.find(i => i.severity === 'error');
-      const ok = window.confirm(`${t('Preflight found problems')}:\n${first?.message ?? ''}\n\n${t('Send anyway?')}`);
-      if (!ok) {
-        setLint(check);
-        setPreviewMode('code');
-        // The code pane with the rejection details is on the Output tab —
-        // without this the user stays on Machine/Cut and sees nothing change.
-        setTab('output');
-        return;
-      }
-    }
+    if (!(await preflightGate(payload))) return;
     setBusy(true);
     try {
       await streamJob(payload, t('✅ Sent to plotter'));
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  /** Preflight gate shared by every job send (Send via USB, Start, the
+   *  per-layer jobs): ERROR-level lint findings on the exact bytes about to
+   *  ship are shown in the app's own confirm — before 0.21 a raw
+   *  window.confirm carried the linter's wording — and declining opens the
+   *  annotated code so the finding can be seen in place. */
+  const preflightGate = async (payload: string): Promise<boolean> => {
+    const check = lintJob(format, payload, lintContext);
+    if (!check.issues.some(i => i.severity === 'error')) return true;
+    const first = check.issues.find(i => i.severity === 'error');
+    const ok = await showConfirm({
+      title: t('Check before cutting'),
+      message: `${first?.message ?? ''}`,
+      confirmLabel: t('Cut anyway'),
+      danger: true,
+    });
+    if (!ok) {
+      setLint(check);
+      setPreviewMode('code');
+      // The code pane with the finding is on the Job & output tab — without
+      // this the operator stays where they were and sees nothing change.
+      setTab('output');
+    }
+    return ok;
+  };
+
+  /** The main line's Start: always a FRESH job from the design as it stands
+   *  (never the Code tab's text, which may be stale or a loaded file), then
+   *  the same gate and stream as Send via USB. */
+  const startCut = async () => {
+    if (outputBlocked) { toast.warn(outputBlockedReason, { title: t('Nothing to output') }); return; }
+    if (previewPaths.length === 0) { toast.info(t('Nothing to cut yet — add a cut outline first.'), { title: t('Start cut') }); return; }
+    const payload = safeGenerate(() => buildPlotterOutput(format, effectiveOpts, overrideCuts));
+    if (payload === null) return;
+    if (!(await preflightGate(payload))) return;
+    setBusy(true);
+    try {
+      await streamJob(payload, t('✅ Sent to plotter'));
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  /** Cut the last job again — same bytes, same settings: the one-click
+   *  re-cut for a spoiled sheet or a second copy. */
+  const cutAgain = async () => {
+    if (!lastJob || busy) return;
+    setBusy(true);
+    try {
+      await streamJob(lastJob.payload, t('✅ Sent to plotter'));
     } catch (e) { toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
@@ -1059,17 +1172,6 @@ export function PlotterDialog() {
   const sendLayerJob = async (layer: VinylLayer): Promise<boolean> => {
     const payload = safeGenerate(() => buildPlotterOutput(format, layerOpts(layer), layer.paths));
     if (payload === null) return false;
-    const check = lintJob(format, payload, lintContext);
-    if (check.issues.some(i => i.severity === 'error')) {
-      const first = check.issues.find(i => i.severity === 'error');
-      const ok = window.confirm(`${t('Preflight found problems')}:\n${first?.message ?? ''}\n\n${t('Send anyway?')}`);
-      if (!ok) {
-        setLint(check);
-        setPreviewMode('code');
-        setTab('output'); // see the send() twin above
-        return false;
-      }
-    }
     return streamJob(payload, t('✅ Sent to plotter'));
   };
 
@@ -1558,7 +1660,7 @@ export function PlotterDialog() {
           { title: t('Auto-detect machine') },
         );
       } else {
-        toast.warn(t('No cutter answered on any port — check power / cable, or connect manually and run the self-test.'), { title: t('Auto-detect machine') });
+        toast.warn(t('No machine answered automatically — most Chinese cutters do not. Just press Connect and nudge the head to verify.'), { title: t('Auto-detect machine') });
       }
     } catch (e) {
       toast.error((e as Error).message);
@@ -1615,8 +1717,8 @@ export function PlotterDialog() {
                     {autoDetectResult.found
                       ? `${t('Cutter found')}: ${autoDetectResult.port} @ ${autoDetectResult.baud}${autoDetectResult.model ? ` — ${autoDetectResult.model}` : autoDetectResult.grblBuild ? ` — ${autoDetectResult.grblBuild}` : ''}`
                       : autoDetectResult.suspectedClone
-                        ? t('No reply — suspected Chinese clone (they ignore queries). Try 9600 + a test cut.')
-                        : t('No cutter answered on any port — check power / cable, or connect manually and run the self-test.')}
+                        ? t('No reply — a Chinese clone is likely (they ignore queries). Connect and nudge the head to verify by motion.')
+                        : t('No machine answered automatically — most Chinese cutters do not. Just press Connect and nudge the head to verify.')}
                   </div>
                   <ul className="mt-0.5 list-none space-y-0.5 text-muted">
                     {autoDetectResult.steps.map((s, i) => (
@@ -1684,7 +1786,7 @@ export function PlotterDialog() {
                     type="button"
                     data-value={option.value}
                     className={`rounded-md border px-2 py-1 text-xs transition ${active ? 'border-accent2 bg-accent2/15 text-ink' : 'border-border bg-panel2 text-muted hover:text-ink hover:border-accent2/60'}`}
-                    onClick={() => setFormat(option.value)}
+                    onClick={() => changeFormat(option.value)}
                     title={`${t('Set output format to')} ${t(option.label)}`}
                     aria-pressed={active}
                   >
@@ -1782,10 +1884,23 @@ export function PlotterDialog() {
               />
             </Field>
           )}
-          {/* ---- Page & geometry group: page size / curve fidelity / origin. ---- */}
+          {/* ---- Page & geometry group: page size / material / origin. ---- */}
           <div className="col-span-2 field-label">{t('Page & geometry')}</div>
-          <Field label={`${t('Paper height')} (${opts.unit})`}>
-            <input type="number" className="input-num" value={opts.paperHeightUnits} onChange={(e) => setOpts({ ...opts, paperHeightUnits: +e.target.value })} />
+          <Field label={`${t('Material length')} (${opts.unit})`}>
+            <span className="flex items-center gap-1" title={t('How much material there is from the origin line. Follows the document height until you type your own.')}>
+              <input
+                type="number"
+                className="input-num"
+                value={Math.round(effectiveOpts.paperHeightUnits * 10) / 10}
+                onChange={(e) => setOpts({ ...opts, paperHeightUnits: +e.target.value, paperHeightManual: true })}
+                aria-label={t('Material length')}
+              />
+              {opts.paperHeightManual && (
+                <button type="button" className="btn py-0.5! px-1.5! text-[10px]!" onClick={() => setOpts(o => ({ ...o, paperHeightManual: false }))} title={t('Follow the document height again.')}>
+                  {t('Use document size')}
+                </button>
+              )}
+            </span>
           </Field>
           <Field label={t('Curve tolerance (px)')}>
             <input type="number" step={0.1} className="input-num" value={opts.curveTolerance} onChange={(e) => setOpts({ ...opts, curveTolerance: +e.target.value })} />
@@ -1851,6 +1966,28 @@ export function PlotterDialog() {
               })}
             </div>
           </div>
+          <div className="col-span-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-ink">
+              {t('Material width (0 = not told)')}
+              <input
+                type="number"
+                min={0}
+                className="input-num w-20!"
+                value={opts.materialWidthUnits ?? 0}
+                onChange={(e) => setOpts({ ...opts, materialWidthUnits: Math.max(0, +e.target.value) })}
+                title={t('Width of the loaded roll or sheet. Known, a job that runs off it is flagged before it is sent.')}
+              />
+              <span className="text-muted">{opts.unit}</span>
+            </label>
+            <label className="flex items-center gap-1.5 text-[11px] text-ink" title={t('IN; resets an HP-GL plotter to its defaults — which can throw away the origin set on the machine’s panel. Off, the job only selects pen, mode, force and speed.')}>
+              <input
+                type="checkbox"
+                checked={opts.initialize !== false}
+                onChange={(e) => setOpts({ ...opts, initialize: e.target.checked })}
+              />
+              {t('Reset the machine before each job (IN;)')}
+            </label>
+          </div>
     </div>
   );
 
@@ -1871,63 +2008,108 @@ export function PlotterDialog() {
   };
   const goToConnect = () => focusInMachine('plotter-connect-primary', 'plotter-connect-card');
 
-  /** Open the link AND prime the machine the same way from every entry
-   *  point — the console's Connect button and the ensureLink gate below both
-   *  go through here: the brand profile's init statement goes out first,
-   *  then the working area is queried (HP-GL `OH;` / grbl `$130`,`$131`) —
-   *  best effort, an unanswered query is not an error. Resolves true once
-   *  the link is up (the console re-reads the area and identifies the
-   *  machine for its own readouts). `simulate` opens the built-in
-   *  virtual plotter instead of a serial port (rehearsal — no hardware), and
-   *  `portPath` / `baud` let the console override the dialog's choices. A
-   *  port that could not be opened rejects with a classified LinkOpenError
-   *  (plotterLink.ts). */
-  const connectLink = async (connectOpts: { simulate?: boolean; portPath?: string; baud?: number } = {}): Promise<boolean> => {
-    const simulate = !!connectOpts.simulate;
-    // A rehearsal replaces a real link, it never hides behind one: a machine
-    // that happens to be connected is let go first, so nothing asked of the
-    // virtual plotter can reach a blade.
-    if (simulate && link.status === 'connected' && !link.simulated) await link.close().catch(() => {});
-    await link.open({
-      portPath: simulate || !native ? undefined : (connectOpts.portPath || selectedPort || undefined),
-      baud: connectOpts.baud ?? baud,
-      flowControl: flow,
-      // Only ever passed for a rehearsal, so the real-port path is untouched.
-      ...(simulate ? { simulate: true, format, unit: opts.unit, paperHeightMm: paperHeightToMm(opts.paperHeightUnits, opts.unit) } : {}),
-    });
-    // Fresh handle: the awaited open mutated the singleton's status.
-    const live = getSharedPlotterLink();
-    if (live.status !== 'connected') return false;
-    const connectInit = format === 'hpgl' ? profileConnectInit(profile, opts.graphtecForce, opts.graphtecSpeed) : '';
-    if (connectInit) await live.send(connectInit);
-    try {
-      if (format === 'hpgl') {
-        await live.query('OH;', 1000).catch(() => '');
-      } else {
-        await live.query('$130', 900).catch(() => '');
-        await live.query('$131', 900).catch(() => '');
-      }
-    } catch {
-      /* the area query is best-effort — the off-page jog warning stays off */
-    }
-    return live.status === 'connected';
-  };
-
-  /** Readable hint for a failed open. The Connect button (already on the
-   *  Machine tab) reports through here; the gate below uses the same wording
-   *  and additionally switches tabs. */
+  /** Readable hint for a failed open. Every connect path reports through
+   *  here; the gate below uses the same wording and additionally switches
+   *  tabs. */
   const reportOpenError = (e: unknown) => {
     const hint = describeLinkGate(toLinkOpenError(e, native ? 'native' : 'web').code, (e as Error).message);
     toast[hint.kind](t(hint.message), { title: t(hint.title) });
   };
 
+  /** The port a plain "Connect" opens on the desktop: the operator's own
+   *  pick while it still exists, else the one that worked last time, else a
+   *  cutter-typical USB adapter, else the only port (chooseConnectPort).
+   *  Null when the list gives no single answer. */
+  const smartPort = (): string | null => {
+    if (!native) return null;
+    const last = loadLastLink();
+    return chooseConnectPort(nativePorts, selectedPort || last?.port || null)?.path ?? null;
+  };
+
+  /** Open the link through the shared session (plotterConnectSession) — the
+   *  ONE way in, for the console's Connect, the ensureLink gate, the main
+   *  pane and the status chip. Nothing that changes the machine goes out
+   *  any more: before 0.21 the brand profile's `IN;FS;VS;` was sent here,
+   *  and `IN;` can throw away the origin the operator had just set on the
+   *  panel. The session opens the line quietly and asks the working area
+   *  once (`OH;` / `$130`); a machine that answers is verified at once, one
+   *  that stays silent is left "open" for the nudge to prove. `simulate`
+   *  opens the built-in virtual plotter instead (rehearsal — no hardware);
+   *  `portPath` / `baud` let the console and the troubleshoot panel override
+   *  the dialog's choices. A port that could not be opened rejects with a
+   *  classified LinkOpenError (plotterLink.ts). */
+  const connectLink = async (connectOpts: { simulate?: boolean; portPath?: string; baud?: number; auto?: boolean } = {}): Promise<boolean> => {
+    const simulate = !!connectOpts.simulate;
+    const outcome = await connectCutter({
+      format,
+      baud: connectOpts.baud ?? baud,
+      flowControl: flow,
+      portPath: simulate || !native ? undefined : (connectOpts.portPath || selectedPort || smartPort() || undefined),
+      auto: connectOpts.auto,
+      // Only ever passed for a rehearsal, so the real-port path is untouched.
+      ...(simulate ? { simulate: true, unit: opts.unit, paperHeightMm: canvasPaperHeightMm } : {}),
+    });
+    if (!outcome.ok) throw outcome.error;
+    return true;
+  };
+
+  /** "Connect cutter" on the main line: pick the port for the operator,
+   *  recognise a cutter adapter nobody has named a machine for yet (the
+   *  CH340 cable of a Chinese clone → the Roland-compatible profile), and
+   *  connect. Several ports and nothing to prefer one by: the Machine tab's
+   *  picker is the honest answer. */
+  const connectSmart = async () => {
+    if (simSelected) {
+      try { await connectLink({ simulate: true }); } catch (e) { reportOpenError(e); }
+      return;
+    }
+    if (native) {
+      const port = smartPort();
+      if (!port) {
+        // Nothing plugged in, or too many candidates to choose from.
+        if (nativePorts.length === 0) toast.warn(t('No serial ports detected'), { title: t('Not connected') });
+        else toast.info(t('Several serial ports found — pick the cutter’s port.'), { title: t('Connect cutter') });
+        goToConnect();
+        return;
+      }
+      const info = nativePorts.find(p => p.path === port) ?? null;
+      const guess = profileId ? null : suggestProfileForPort(info);
+      if (guess) {
+        applyProfile(guess);
+        toast.info(t('Cutter USB adapter recognised — set up as a Roland-compatible cutter at 9600 baud.'), { title: t('Connect cutter') });
+      }
+      try {
+        // The profile's baud explicitly: applyProfile's state has not landed yet.
+        await connectLink({ portPath: port, baud: guess ? defaultBaudFor('hpgl', guess) : baud });
+      } catch (e) {
+        reportOpenError(e);
+        goToConnect();
+      }
+      return;
+    }
+    // Web shell: the browser's chooser, or the one port it already authorized.
+    try { await connectLink(); } catch (e) { reportOpenError(e); goToConnect(); }
+  };
+
+  /** The troubleshoot panel's lever: the same port at another baud, then
+   *  the nudge at once — the next answer has to be seen, not read. */
+  const tryBaud = async (next: number) => {
+    setBaud(next);
+    await reconnectAtBaud(next, {
+      format, baud: next, flowControl: flow, unit: opts.unit, paperHeightMm: canvasPaperHeightMm,
+      portPath: native ? (connectState.port || selectedPort || smartPort() || undefined) : undefined,
+    });
+  };
+
+  const disconnectLink = async () => { await disconnectCutter(); linkTick(); };
+
   /** THE link gate (see the module note above). True when the cutter is
    *  linked — connecting it on the operator's behalf if needed: the web
    *  shell opens the browser's port chooser, the desktop shell opens the
-   *  selected / only OS port, and the machine is primed exactly as the
-   *  Connect button primes it (openPlotterLink). False when nothing could
-   *  be linked: one readable hint is shown and the dialog lands on the
-   *  Machine tab's connection card, so the next step is on screen. */
+   *  selected / best / only OS port, and the session asks the machine one
+   *  question. False when nothing could be linked: one readable hint is
+   *  shown and the dialog lands on the Machine tab's connection card, so
+   *  the next step is on screen. */
   const ensureLink = async (): Promise<boolean> => {
     const fail = (gate: PlotterLinkGate, detail = '') => {
       const hint = describeLinkGate(gate, detail);
@@ -1976,7 +2158,7 @@ export function PlotterDialog() {
       aria-modal="true"
       aria-labelledby="plotter-dialog-title"
     >
-      <div className="bg-panel border border-border rounded-lg w-[720px] max-w-[96%] shadow-2xl overflow-hidden max-h-[calc(100vh-4rem)] flex flex-col">
+      <div className="bg-panel border border-border rounded-lg w-[880px] max-w-[96%] shadow-2xl overflow-hidden max-h-[calc(100vh-4rem)] flex flex-col">
         {/* Title row — consistent with Print / Templates dialogs. */}
         <div className="flex items-center justify-between px-4 py-2.5 border-b border-border bg-panel2 shrink-0">
           <h2 id="plotter-dialog-title" className="dialog-title flex items-center gap-2">
@@ -1988,27 +2170,77 @@ export function PlotterDialog() {
           </button>
         </div>
 
-        {/* Section tabs (2026-11 reorg) — the flat 17-input form became
-            Machine / Cut / Output. Same WAI-ARIA tablist idiom as
-            CutContourDialog / RepeatDialog: roving tabindex +
-            Left/Right/Home/End switching. Pinned under the header so the
-            switch stays reachable at any scroll position. */}
+        {/* The machine bar — "is my cutter connected?" answered on every
+            tab, in terms an operator can act on (see PlotterLinkStrip). */}
+        <div className="shrink-0 px-4 pt-3" data-plotter-sticky="link">
+          <PlotterLinkStrip
+            format={format}
+            unit={opts.unit}
+            baud={baud}
+            native={native}
+            ports={nativePorts}
+            portsLoading={portsLoading}
+            machineLabel={profile ? `${t(profile.brand)} — ${t(profile.label)}` : t('Generic / manual')}
+            onConnect={() => { void connectSmart(); }}
+            onDisconnect={() => { void disconnectLink(); }}
+            onRescan={() => { void refreshSerialPorts(); }}
+            onTryBaud={(next) => { void tryBaud(next); }}
+            onOpenMachine={() => setTab('machine')}
+            autoConnect={autoConnect}
+            onToggleAutoConnect={() => setAutoConnect(!autoConnect)}
+          />
+        </div>
+
+        {/* Section tabs — the main line first (Cut: connect, see where it
+            cuts, start), the former four pages after it as the advanced
+            surfaces. Same WAI-ARIA tablist idiom as CutContourDialog /
+            RepeatDialog: roving tabindex + Left/Right/Home/End switching.
+            Pinned under the header so the switch stays reachable at any
+            scroll position. */}
         <div
           role="tablist"
           className="flex border-b border-border px-2 bg-panel2/40 text-xs shrink-0"
           onKeyDown={handleTabListKeyDown}
           aria-label={t('Plotter sections')}
         >
-          <PlotterTabButton id="output" active={tab === 'output'} onClick={() => setTab('output')} icon={<Eye size={12} aria-hidden="true" />} label={t('Output')} />
-          <PlotterTabButton id="cut" active={tab === 'cut'} onClick={() => setTab('cut')} icon={<Scissors size={12} aria-hidden="true" />} label={t('Cut settings')} />
+          <PlotterTabButton id="home" active={tab === 'home'} onClick={() => setTab('home')} icon={<Scissors size={12} aria-hidden="true" />} label={t('Cut')} />
+          <PlotterTabButton id="output" active={tab === 'output'} onClick={() => setTab('output')} icon={<Eye size={12} aria-hidden="true" />} label={t('Job & output')} />
+          <PlotterTabButton id="cut" active={tab === 'cut'} onClick={() => setTab('cut')} icon={<SlidersHorizontal size={12} aria-hidden="true" />} label={t('Cut settings')} />
           <PlotterTabButton id="calibrate" active={tab === 'calibrate'} onClick={() => setTab('calibrate')} icon={<FlaskConical size={12} aria-hidden="true" />} label={t('Calibrate & test')} />
-          <PlotterTabButton id="machine" active={tab === 'machine'} onClick={() => setTab('machine')} icon={<Usb size={12} aria-hidden="true" />} label={t('Machine')} />
+          <PlotterTabButton id="machine" active={tab === 'machine'} onClick={() => setTab('machine')} icon={<Usb size={12} aria-hidden="true" />} label={t('Machine & debug')} />
         </div>
 
         {/* Scrollable middle — ONE section pane mounts at a time; the job
             summary rows and the output action row at the bottom stay pinned
             (short-window layout). */}
         <div className="flex-1 min-h-0 overflow-y-auto">
+          {/* ---- Home pane: the main line — placement picture, material,
+              speed / force, copies, Start. ---- */}
+          {tab === 'home' && (
+          <div role="tabpanel" aria-labelledby="plotter-tab-home" data-plotter-pane="home">
+            <PlotterHomePane
+              opts={opts}
+              setOpts={setOpts}
+              format={format}
+              previewPaths={previewPaths}
+              paperHeightMm={canvasPaperHeightMm}
+              materialWidthMm={materialWidthMm}
+              docHeightMm={docHeightMm}
+              stats={stats}
+              canSend={canSend}
+              busy={busy}
+              showOnCanvas={showOnCanvas}
+              setShowOnCanvas={setShowOnCanvas}
+              onOpenTab={setTab}
+              onOpenCutContour={() => { useEditor.getState().setModal('showPlotter', false); useEditor.getState().setModal('showCutContour', true); }}
+              onTestCut={() => { void testCut(); }}
+              onMoveHead={() => focusInMachine('plotter-jog-card', 'plotter-connect-primary')}
+              materialLibrary={materialLibrary}
+              materialId={materialId}
+              applyMaterial={applyMaterial}
+            />
+          </div>
+          )}
           {/* ---- Cut pane: material / speed / blade / strategy ---- */}
           {tab === 'cut' && (
           <div className="grid grid-cols-2 gap-x-3 gap-y-3 px-4 py-4 text-xs content-start" role="tabpanel" aria-labelledby="plotter-tab-cut" data-plotter-pane="cut">
@@ -2561,58 +2793,6 @@ export function PlotterDialog() {
           {/* ---- Output pane: preview / colours / layers / job prep ---- */}
           {tab === 'output' && (
           <div className="flex flex-col px-4 py-4 text-xs" role="tabpanel" aria-labelledby="plotter-tab-output" data-plotter-pane="output">
-            {/* Connection status strip — the Output tab is where every open
-                lands (preview first), so the link state and its one-click
-                exits sit right above the preview: connect when nothing is
-                linked, jump to jogging / origin once something is. */}
-            <div
-              className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded border border-border bg-panel2/60 px-2 py-1.5 text-[11px] tabular-nums"
-              data-plotter-link-status={connected ? 'connected' : 'none'}
-              role="status"
-              aria-live="polite"
-            >
-              <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${connected ? 'bg-success' : link.status === 'error' ? 'bg-danger' : 'bg-muted'}`} aria-hidden="true" />
-              {connected ? (
-                <>
-                  <span className="flex items-center gap-1 font-medium text-ink" title={t('Connected')}>
-                    <Plug size={11} aria-hidden="true" />
-                    {link.describe()}
-                  </span>
-                  <span className="text-muted">
-                    · {profile ? `${t(profile.brand)} — ${t(profile.label)}` : t('Generic / manual')}
-                    {' '}· {format === 'hpgl' ? t(opts.dialect === 'bare' ? 'Bare HP-GL' : opts.dialect === 'roland-camm' ? 'Roland dialect' : 'Graphtec dialect') : t('G-code')}
-                  </span>
-                  <div className="flex-1" />
-                  <button
-                    type="button"
-                    id="plotter-status-jog"
-                    className="btn py-0.5! px-1.5! text-[10px]! flex items-center gap-1"
-                    onClick={() => focusInMachine('plotter-jog-card', 'plotter-connect-primary')}
-                    title={t('Jog the carriage, set the origin and run a test cut.')}
-                  >
-                    <Move size={11} aria-hidden="true" />{t('Jog & origin')}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span className="flex items-center gap-1 font-medium text-ink" title={link.detail || undefined}>
-                    {link.status === 'error' ? t('Connection error') : link.status === 'connecting' ? t('Connecting…') : t('Not connected')}
-                  </span>
-                  <span className="text-muted">{t('Connect the cutter to jog, run a test cut or send over USB.')}</span>
-                  <div className="flex-1" />
-                  <button
-                    type="button"
-                    id="plotter-status-connect"
-                    className="btn-primary py-0.5! px-2! text-[10px]! flex items-center gap-1"
-                    onClick={goToConnect}
-                    title={t('Choose the cutter’s serial port and baud rate.')}
-                  >
-                    <Plug size={11} aria-hidden="true" />{t('Connect…')}
-                  </button>
-                </>
-              )}
-            </div>
-
             <div className="flex items-center justify-between mb-1.5">
               <div>
                 <div className="field-label mb-1">{t('Graphical cut preview')}</div>
@@ -3367,7 +3547,7 @@ export function PlotterDialog() {
           {tab === 'calibrate' && (
           <div className="px-4 py-3" role="tabpanel" aria-labelledby="plotter-tab-calibrate" data-plotter-pane="calibrate">
             <PlotterCalibration
-              opts={opts}
+              opts={effectiveOpts}
               format={format}
               jobPaths={previewPaths}
               onChangeOpts={(patch) => setOpts(o => ({ ...o, ...patch }))}
@@ -3387,7 +3567,7 @@ export function PlotterDialog() {
           <PlotterConsole
             link={link}
             format={format}
-            setFormat={setFormat}
+            setFormat={changeFormat}
             unit={opts.unit}
             native={native}
             webSerial={webSerial}
@@ -3519,9 +3699,12 @@ export function PlotterDialog() {
         </div>
 
         {/* Pinned footer — capability hint / job summary / stream progress
-            and the Cancel…Send via USB action row stay reachable on every
-            tab, at any scroll position and window height. */}
+            and the action row stay reachable on every tab, at any scroll
+            position and window height. On the main line (home) the row is
+            the operator's three buttons and the summary is the pane's own. */}
         <div className="px-4 pb-4 shrink-0">
+          {tab !== 'home' && (
+            <>
           <div className="text-[10px] text-muted mt-3 flex items-start gap-1.5 leading-relaxed">
             <HardDriveDownload size={12} aria-hidden="true" className="mt-px shrink-0 text-success" />
             <span>
@@ -3537,14 +3720,74 @@ export function PlotterDialog() {
             <span className="font-medium">{t('Ready to output')}:</span>
             <span>{jobSummaryLabel}{transferEstimateLabel}</span>
           </div>
+            </>
+          )}
           {outputBlocked && (
-            <div className="-mt-1 mb-2 rounded border border-warning/50 bg-warning/10 px-2 py-1.5 text-[10px] text-warning">
+            <div className="mt-3 mb-2 rounded border border-warning/50 bg-warning/10 px-2 py-1.5 text-[10px] text-warning">
               {outputBlockedReason}
             </div>
           )}
           {/* Stream progress → machine phase (shared monitor, see
               PlotterStatusChip.tsx). Transfer done is NOT cut done. */}
-          <PlotterJobProgress onTogglePause={() => { void togglePauseJob(); }} onStop={cancelJob} />
+          <PlotterJobProgress onTogglePause={() => { void togglePauseJob(); }} onStop={cancelJob} onCutAgain={lastJob && !busy ? () => { void cutAgain(); } : undefined} />
+          {tab === 'home' ? (
+            <div className="flex items-center gap-2 pt-3 mt-2 border-t border-border" role="group" aria-label={t('Plotter output actions')}>
+              <button type="button" className="btn" onClick={close}>{t('Close')}</button>
+              <span className="text-[11px] text-muted">{previewPaths.length === 0 ? t('Nothing to cut yet') : `${stats.paths} ${t('paths')} · ~${formatDuration(stats.seconds)}`}</span>
+              <div className="flex-1" />
+              {/* The last job, again — a spoiled sheet or one more copy
+                  without touching a setting. Stays after the job card is
+                  dismissed; the card offers its own while it reads "done". */}
+              {lastJob && !busy && jobPhase !== 'done' && (
+                <button
+                  type="button"
+                  className="btn flex items-center gap-1"
+                  onClick={() => { void cutAgain(); }}
+                  title={t('Send the last job again — same design, same settings.')}
+                  data-testid="plotter-home-again"
+                >
+                  <RotateCcw size={12} aria-hidden="true" />{t('Cut again')}
+                </button>
+              )}
+              {canSend ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn flex items-center gap-1"
+                    onClick={saveFile}
+                    disabled={outputBlocked || previewPaths.length === 0}
+                    title={outputBlocked ? outputBlockedReason : undefined}
+                  >
+                    <Download size={12} aria-hidden="true" />{t('Save File')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary px-4! py-1.5! text-sm! flex items-center gap-1.5"
+                    onClick={() => { void startCut(); }}
+                    disabled={busy || outputBlocked || previewPaths.length === 0}
+                    aria-busy={busy}
+                    data-testid="plotter-start-cut"
+                    title={outputBlocked ? outputBlockedReason : t('Send the job to the cutter now.')}
+                  >
+                    {busy ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                    {busy ? t('Sending…') : t('Start cut')}
+                  </button>
+                </>
+              ) : (
+                /* No direct sending in this shell (Firefox / Safari, plain
+                   HTTP): one unmistakable button, and it says why. */
+                <button
+                  type="button"
+                  className="btn-primary px-4! py-1.5! text-sm! flex items-center gap-1.5"
+                  onClick={saveFile}
+                  disabled={outputBlocked || previewPaths.length === 0}
+                  title={outputBlocked ? outputBlockedReason : t('Direct USB sending needs the desktop app or Chrome/Edge over HTTPS / localhost. Use Save File instead.')}
+                >
+                  <Download size={14} aria-hidden="true" />{t('Save File')}
+                </button>
+              )}
+            </div>
+          ) : (
           <div
             className="flex items-center gap-2 pt-3 border-t border-border"
             role="group"
@@ -3640,6 +3883,7 @@ export function PlotterDialog() {
               {busy ? t('Sending…') : t('Send via USB')}
             </button>
           </div>
+          )}
         </div>
       </div>
     </div>

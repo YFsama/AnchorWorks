@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { getSharedPlotterLink } from '../plotterLink';
 import { generateGCode, generateHPGL, defaultPlotterOptions } from '../plotter';
 import {
-  grblWorkPosition, jobActive, jobOver, plotterJobMonitor,
+  estimatedRemaining, grblWorkPosition, jobActive, jobOver, plotterJobMonitor,
   type PlotterJobPhase, type PlotterJobSnapshot,
 } from '../plotterJobMonitor';
 
@@ -371,6 +371,40 @@ describe('plotterJobMonitor', () => {
     expect(jobOver('alarm')).toBe(true);
     expect(jobOver('busy')).toBe(false);
   });
+
+  it('a silent machine (a Chinese clone): nothing is reported, the estimate counts down, and "it finished" is the finish', async () => {
+    const machine: Machine = { attach: () => undefined, onChar: () => undefined }; // never answers
+    fakeSerial(machine);
+    const link = getSharedPlotterLink();
+    await link.open({ baud: 115200, flowControl: 'none' });
+    const jobId = plotterJobMonitor.start({ total: bytes(HPGL), kind: 'job', format: 'hpgl', unit: 'mm', cuts: [], estimatedSeconds: 120 });
+    const job = plotterJobMonitor.getSnapshot();
+    expect(job.estimatedSeconds).toBe(120);
+    expect(estimatedRemaining(job, job.startedAt)).toBe(120);
+    // As the seconds pass; never negative — an estimate is not a promise.
+    expect(estimatedRemaining(job, job.startedAt + 45_000)).toBe(75);
+    expect(estimatedRemaining(job, job.startedAt + 1_000_000)).toBe(0);
+    // During the transfer "it finished" is not accepted: bytes are still going out.
+    plotterJobMonitor.markDone();
+    expect(phaseNow()).toBe('sending');
+
+    await launch(link.send(HPGL, { jobId }));
+    expect(await waitPhase(['sent', 'unwatched'], 3000)).not.toBeNull();
+    expect(estimatedRemaining(plotterJobMonitor.getSnapshot(), Date.now())).toBeLessThanOrEqual(120);
+
+    // The operator saw the head stop: that is the finish, however long the estimate said.
+    plotterJobMonitor.markDone();
+    expect(plotterJobMonitor.getSnapshot()).toMatchObject({ phase: 'done', confirmedByOperator: true });
+
+    // No estimate (a test cut), or a nonsense one: nothing to count down.
+    plotterJobMonitor.start({ total: 1, kind: 'test-cut', format: 'hpgl', unit: 'mm', cuts: [] });
+    expect(plotterJobMonitor.getSnapshot().estimatedSeconds).toBeNull();
+    expect(estimatedRemaining(plotterJobMonitor.getSnapshot(), Date.now())).toBeNull();
+    plotterJobMonitor.start({ total: 1, kind: 'job', format: 'hpgl', unit: 'mm', cuts: [], estimatedSeconds: -5 });
+    expect(plotterJobMonitor.getSnapshot().estimatedSeconds).toBeNull();
+    plotterJobMonitor.dismiss();
+    expect(estimatedRemaining({ ...job, phase: 'idle' }, job.startedAt)).toBeNull();
+  }, 15000);
 
   it('grblWorkPosition: WPos is work; MPos needs the offset — from this report or the last one seen', () => {
     expect(grblWorkPosition('ok\r\n', null)).toBeNull();

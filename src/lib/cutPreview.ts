@@ -90,6 +90,10 @@ export interface CutPreviewGeometry {
   outside: boolean[];
   /** Mirrored copy of the paths (where the blade really goes), or null when mirroring is off. */
   ghostPaths: CutPath[] | null;
+  /** Document x → machine x (mm from the origin, along the machine's +X). */
+  toMachineX: (x: number) => number;
+  /** Document y → machine y (mm from the origin, along the machine's +Y). */
+  toMachineY: (y: number) => number;
 }
 
 const OUTSIDE_EPS = 1e-6;
@@ -189,6 +193,16 @@ export function toCanvasCutPreview(result: CanvasCutPreviewResult, settings: Can
   };
 }
 
+/* "Show on canvas" outlives the plotter dialog (0.21): the overlay stays on
+ * the canvas after the dialog closes — the dialog is modal and covers the
+ * canvas while open — until the switch goes off. The switch itself is this
+ * module flag, read by the dialog when it mounts and written by the dialog's
+ * toggle AND by the canvas's own badge (CutPreviewBadge), so the two can
+ * never disagree about whether the overlay is wanted. Session-long. */
+let canvasPreviewWanted = false;
+export const isCanvasPreviewWanted = (): boolean => canvasPreviewWanted;
+export const setCanvasPreviewWanted = (on: boolean): void => { canvasPreviewWanted = on; };
+
 /**
  * Overlay geometry for a preview, following the generator's document → machine mapping.
  *
@@ -251,5 +265,7 @@ export function previewGeometry(preview: CanvasCutPreviewSettings & Pick<CanvasC
     ghostPaths: mirror
       ? paths.map(path => ({ ...path, id: `${path.id}#mirror`, points: path.points.map(([x, y]) => [axis - x, y] as [number, number]) }))
       : null,
+    toMachineX: machineX,
+    toMachineY: toY,
   };
 }

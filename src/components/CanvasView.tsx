@@ -10,7 +10,7 @@ import { toast } from '../lib/toast';
 import { Rulers } from './Rulers';
 import { GridOverlay } from './GridOverlay';
 import { ArtboardLayer } from './ArtboardLayer';
-import { CutPathLayer } from './CutPathLayer';
+import { CutPathLayer, CutPreviewBadge } from './CutPathLayer';
 import { GuidesLayer } from './GuidesLayer';
 import { MeasureLayer } from './MeasureLayer';
 import { EraserHUD } from './EraserHUD';
@@ -299,6 +299,7 @@ export function CanvasView() {
       {ready && <ArtboardLayer />}
       {ready && <GridOverlay />}
       {ready && <CutPathLayer />}
+      {ready && <CutPreviewBadge />}
       {ready && <GuidesLayer />}
       {ready && <MeasureLayer />}
       {ready && rulersVisible && <Rulers />}

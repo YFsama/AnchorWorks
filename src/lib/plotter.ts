@@ -36,6 +36,10 @@ export interface PlotterOptions {
   penUpZ: number;
   originBottomLeft: boolean;
   paperHeightUnits: number;
+  /** True once the operator typed a page / material length themselves.
+   *  Until then the dialog follows the document's height — the old fixed
+   *  210 mm default is what made a bottom-left job land off the material. */
+  paperHeightManual?: boolean;
   /** Where the job sits relative to the machine origin.
    *   'job'  (default) — the job's corner nearest the origin IS the origin:
    *            with a bottom-left origin the lower-left of the cut lands right
@@ -259,6 +263,7 @@ function sanitizePlotterOptions(o: Partial<PlotterOptions>): PlotterOptions {
     penUpZ: num(o.penUpZ, d.penUpZ, -100, 100),
     originBottomLeft: typeof o.originBottomLeft === 'boolean' ? o.originBottomLeft : d.originBottomLeft,
     paperHeightUnits: num(o.paperHeightUnits, d.paperHeightUnits, 1, 10000),
+    ...(o.paperHeightManual === true ? { paperHeightManual: true } : {}),
     placement: o.placement === 'page' ? 'page' : 'job',
     materialWidthUnits: num(o.materialWidthUnits, 0, 0, 100000),
     copies: Math.round(num(o.copies, d.copies!, 1, 200)),

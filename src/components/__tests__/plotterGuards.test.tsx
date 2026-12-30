@@ -1,26 +1,30 @@
+/**
+ * Connect-on-demand guard + Machine-tab layout for the plotter dialog.
+ *
+ * The dialog's single link gate (ensureLink, reached through streamJob by
+ * every send: Start cut, Test cut, Force / Corner tour, per-layer job) is
+ * exercised end to end on the real component — no raw browser exception may
+ * reach the operator, the chooser is opened when the shell has Web Serial, the
+ * dialog lands on the Machine tab's connection card when nothing got linked,
+ * and a chosen port is connected and streamed through without pulling the
+ * operator off the tab they were on. Since 0.21 the dialog lands on the Cut
+ * tab (the main line) with the machine bar on top of every tab; the former
+ * pages keep their own footer, which most of these tests drive from the Job &
+ * output tab. The Machine tab's card layout (connection card first and never
+ * collapsed, positioning card only once linked, diagnostics collapsed) and
+ * the keyboard-jog / arrow-key truce are covered here too.
+ */
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { PlotterDialog } from '../PlotterDialog';
 import { useEditor, type CutPath } from '../../store/editor';
 import { getSharedPlotterLink } from '../../lib/plotterLink';
+import { resetConnectSession } from '../../lib/plotterConnectSession';
 import { download } from '../../lib/io';
 import { callNative, isTauri } from '../../lib/runtime';
 import { toast } from '../../lib/toast';
-
-/**
- * Connect-on-demand guard + Machine-tab layout for the plotter dialog.
- *
- * The dialog's single link gate (ensureLink, reached through streamJob by
- * every send: job, Test cut, Force / Corner tour, per-layer job) is exercised
- * end to end on the real component — no raw browser exception may reach the
- * operator, the chooser is opened when the shell has Web Serial, the dialog
- * lands on the Machine tab's connection card when nothing got linked, and a
- * chosen port is connected, primed and streamed through without leaving the
- * Output tab. The Machine tab's card layout (connection card first and never
- * collapsed, positioning card only once linked, diagnostics collapsed) and
- * the keyboard-jog / arrow-key truce are covered here too.
- */
 
 vi.mock('../../lib/io', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../lib/io')>();
@@ -95,6 +99,14 @@ const button = (root: ParentNode, label: string) =>
 const summaryText = (c: HTMLElement) =>
   Array.from(c.querySelectorAll('span')).find((s) => s.textContent?.includes('Ready to output'))?.parentElement?.textContent ?? '';
 
+/** The machine bar on top of every tab. */
+const strip = (c: HTMLElement) => c.querySelector<HTMLElement>('[data-testid="plotter-link-strip"]')!;
+
+/** Switch to a tab by its id suffix (home / output / cut / calibrate / machine). */
+function openTab(c: HTMLElement, id: string): void {
+  click(c.querySelector(`#plotter-tab-${id}`)!);
+}
+
 /** A 100 × 60 mm closed rectangle cut path (CutPath coords are mm). */
 function rectPath(id: string, color?: string, passes?: number): CutPath {
   return {
@@ -146,6 +158,7 @@ beforeEach(() => {
   useEditor.setState({ cutPaths: [], showPlotter: false });
   serialStubbed = false;
   getSharedPlotterLink().status = 'idle';
+  resetConnectSession();
   vi.mocked(download).mockReset();
   vi.mocked(toast.success).mockClear();
   vi.mocked(toast.error).mockClear();
@@ -167,56 +180,117 @@ afterEach(async () => {
   vi.mocked(callNative).mockRestore();
 });
 
-describe('PlotterDialog — Output-first tabs', () => {
-  it('lands on the Output tab (nothing connected) with the cut preview, ordered Output / Cut settings / Calibrate & test / Machine', () => {
+describe('PlotterDialog — Cut-first tabs', () => {
+  it('lands on the Cut tab (nothing connected) — the main line — ordered Cut / Job & output / Cut settings / Calibrate & test / Machine & debug', () => {
+    installSerial({ getPorts: async () => [], requestPort: vi.fn() });
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
-    expect(selectedTab(c)).toBe('plotter-tab-output');
-    expect(tabIds(c)).toEqual(['plotter-tab-output', 'plotter-tab-cut', 'plotter-tab-calibrate', 'plotter-tab-machine']);
-    expect(c.querySelector('[data-plotter-pane="output"] svg[aria-label="Cut preview"]')).not.toBeNull();
-    // Not connected: the strip on top of the preview says so and offers the way in.
-    const strip = c.querySelector('[data-plotter-pane="output"] [data-plotter-link-status]')!;
-    expect(strip.getAttribute('data-plotter-link-status')).toBe('none');
-    expect(strip.textContent).toContain('Not connected');
-    expect(strip.querySelector('#plotter-status-connect')!.textContent).toBe('Connect…');
-    // The strip sits above the preview in document order.
-    expect(strip.compareDocumentPosition(c.querySelector('svg[aria-label="Cut preview"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Arrow roaming follows the display order: Output → Cut settings → Calibrate & test → Machine.
-    c.querySelector<HTMLElement>('#plotter-tab-output')!.focus();
-    act(() => {
-      c.querySelector('#plotter-tab-output')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(selectedTab(c)).toBe('plotter-tab-home');
+    expect(tabIds(c)).toEqual(['plotter-tab-home', 'plotter-tab-output', 'plotter-tab-cut', 'plotter-tab-calibrate', 'plotter-tab-machine']);
+    // The main line: where it will cut (and how to place it), Test cut, Start.
+    expect(c.querySelector('[data-plotter-pane="home"] [data-testid="plotter-placement"]')).not.toBeNull();
+    expect(c.querySelector('[data-testid="plotter-placement-hint"]')!.textContent).toContain('press Origin / Set on the machine’s panel');
+    expect(c.querySelector('[data-testid="plotter-home-test-cut"]')).not.toBeNull();
+    expect(c.querySelector('[data-testid="plotter-start-cut"]')).not.toBeNull();
+    // Not connected: the machine bar on top says so and offers the way in.
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('idle');
+    expect(strip(c).textContent).toContain('Not connected');
+    expect(strip(c).querySelector('[data-testid="plotter-connect"]')!.textContent).toBe('Connect cutter');
+    // The bar sits above the pane in document order.
+    expect(strip(c).compareDocumentPosition(c.querySelector('[data-testid="plotter-home"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Arrow roaming follows the display order: Cut → Job & output → Cut
+    // settings → Calibrate & test → Machine & debug.
+    const key = (el: Element, k: string) => act(() => {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
     });
+    c.querySelector<HTMLElement>('#plotter-tab-home')!.focus();
+    key(c.querySelector('#plotter-tab-home')!, 'ArrowRight');
+    expect(selectedTab(c)).toBe('plotter-tab-output');
+    key(c.querySelector('#plotter-tab-output')!, 'ArrowRight');
     expect(selectedTab(c)).toBe('plotter-tab-cut');
-    act(() => {
-      c.querySelector('#plotter-tab-cut')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
-    });
+    key(c.querySelector('#plotter-tab-cut')!, 'ArrowRight');
     expect(selectedTab(c)).toBe('plotter-tab-calibrate');
-    act(() => {
-      c.querySelector('#plotter-tab-calibrate')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
-    });
+    key(c.querySelector('#plotter-tab-calibrate')!, 'ArrowRight');
     expect(selectedTab(c)).toBe('plotter-tab-machine');
-    act(() => {
-      c.querySelector('#plotter-tab-machine')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
-    });
-    expect(selectedTab(c)).toBe('plotter-tab-output');
+    key(c.querySelector('#plotter-tab-machine')!, 'Home');
+    expect(selectedTab(c)).toBe('plotter-tab-home');
   });
 
-  it('lands on Output even when a link is already up (connected or not, the preview comes first)', () => {
+  it('lands on Cut even when a link is already up (connected or not, the main line comes first)', () => {
     linkConnected();
     const c = mountDialog();
-    expect(selectedTab(c)).toBe('plotter-tab-output');
+    expect(selectedTab(c)).toBe('plotter-tab-home');
+  });
+
+  it('the machine bar is on every tab, above the panes', () => {
+    const c = mountDialog();
+    for (const id of ['output', 'cut', 'calibrate', 'machine']) {
+      openTab(c, id);
+      expect(selectedTab(c)).toBe(`plotter-tab-${id}`);
+      expect(strip(c).compareDocumentPosition(c.querySelector(`[data-plotter-pane="${id}"]`)!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+  });
+
+  it('Start cut connects by itself when nothing is linked and sends the job — without leaving the Cut tab', async () => {
+    const port = makeFakePort();
+    const requestPort = vi.fn(async () => port);
+    installSerial({ getPorts: async () => [], requestPort });
+    useEditor.setState({ cutPaths: [rectPath('r1')] });
+    const c = mountDialog();
+
+    await clickAsync(c.querySelector('[data-testid="plotter-start-cut"]')!, 1400); // the OH; area query waits out its 1 s timeout
+
+    expect(requestPort).toHaveBeenCalledTimes(1);
+    // HP-GL machines start at 9600 (the old default of 115200 was grbl's).
+    expect(port.open.mock.calls[0][0]).toMatchObject({ baudRate: 9600 });
+    const wire = port.text();
+    expect(wire.startsWith('OH;')).toBe(true); // connecting asks one question — nothing that changes the machine
+    expect(wire).toMatch(/PU-?\d+,-?\d+;\nPD/); // …then the job
+    expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Sent to plotter'));
+    expect(selectedTab(c)).toBe('plotter-tab-home');
+    // A port that merely opened is amber, never green: the machine has not proved itself.
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('open');
+    expect(strip(c).textContent).toContain('Port open — machine not confirmed yet');
+  });
+
+  it('"Yes, it moved" turns the bar green; "No" keeps it amber and offers the troubleshoot steps', async () => {
+    const port = makeFakePort();
+    installSerial({ getPorts: async () => [], requestPort: async () => port });
+    useEditor.setState({ cutPaths: [rectPath('r1')] });
+    const c = mountDialog();
+    await clickAsync(c.querySelector('[data-testid="plotter-connect"]')!, 1400);
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('open');
+
+    await clickAsync(c.querySelector('[data-testid="plotter-nudge"]')!, 60);
+    expect(port.text()).toContain('PU;PR120,0;PR-120,0;'); // 3 mm out and back, pen up
+    expect(c.querySelector('[data-testid="plotter-nudge-yes"]')).not.toBeNull();
+
+    click(c.querySelector('[data-testid="plotter-nudge-yes"]')!);
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('verified');
+    expect(strip(c).textContent).toContain('Connected');
+
+    click(c.querySelector('[data-testid="plotter-disconnect"]')!);
+    await act(async () => { await new Promise<void>((r) => { setTimeout(r, 20); }); });
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('idle');
+
+    await clickAsync(c.querySelector('[data-testid="plotter-connect"]')!, 1400);
+    await clickAsync(c.querySelector('[data-testid="plotter-nudge"]')!, 60);
+    click(c.querySelector('[data-testid="plotter-nudge-no"]')!);
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('open');
+    expect(c.querySelector('[data-testid="plotter-troubleshoot"]')).not.toBeNull();
+    expect(c.querySelector('[data-testid="plotter-troubleshoot"]')!.textContent).toContain('Baud rate');
   });
 });
 
 describe('PlotterDialog — connect-on-demand link gate', () => {
-  it('web shell, chooser dismissed: readable hint (never the raw browser text), Machine tab focused on the connection card, nothing sent', async () => {
+  it('web shell, chooser dismissed from the Cut tab’s Test cut: readable hint (never the raw browser text), Machine tab focused on the connection card, nothing sent', async () => {
     const requestPort = vi.fn(async () => { throw new DOMException(RAW_BROWSER_TEXT, 'NotFoundError'); });
     installSerial({ getPorts: async () => [], requestPort });
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
-    expect(footerButton(c, 'Send via USB').disabled).toBe(false);
+    expect((c.querySelector('[data-testid="plotter-home-test-cut"]') as HTMLButtonElement).disabled).toBe(false);
 
-    await clickAsync(footerButton(c, 'Test cut'));
+    await clickAsync(c.querySelector('[data-testid="plotter-home-test-cut"]')!);
 
     // The chooser was opened on the operator's behalf (after a guiding toast)…
     expect(requestPort).toHaveBeenCalledTimes(1);
@@ -230,6 +304,8 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     // Sent nothing, downloaded nothing (a direct path exists, so no file fallback).
     expect(vi.mocked(download)).not.toHaveBeenCalled();
     expect(getSharedPlotterLink().status).toBe('idle');
+    // A dismissed chooser is not a machine that failed: the bar is back to "not connected".
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('idle');
     // Lands on the Machine tab with focus on the connection card's action.
     expect(selectedTab(c)).toBe('plotter-tab-machine');
     await act(async () => { await new Promise<void>((r) => { setTimeout(r, 40); }); });
@@ -242,6 +318,7 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     installSerial({ getPorts: async () => [], requestPort });
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
+    openTab(c, 'output');
 
     await clickAsync(footerButton(c, 'Send via USB'));
 
@@ -252,31 +329,34 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     expect(selectedTab(c)).toBe('plotter-tab-machine');
   });
 
-  it('web shell, port chosen: the chooser is opened, the port is opened and primed, and the job streams over the link — still on the Output tab', async () => {
+  it('web shell, port chosen: the chooser is opened, the port is opened and asked once, and the job streams over the link — still on the Job & output tab', async () => {
     const port = makeFakePort();
     const requestPort = vi.fn(async () => port);
     installSerial({ getPorts: async () => [], requestPort });
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
+    openTab(c, 'output');
 
     await clickAsync(footerButton(c, 'Send via USB'), 1400); // the OH; area query waits out its 1 s timeout
 
     expect(requestPort).toHaveBeenCalledTimes(1);
     expect(port.open).toHaveBeenCalledTimes(1);
-    expect(port.open.mock.calls[0][0]).toMatchObject({ baudRate: 115200, dataBits: 8, stopBits: 1 });
+    // HP-GL machines open at 9600 since 0.21 (115200 was the old one-size default).
+    expect(port.open.mock.calls[0][0]).toMatchObject({ baudRate: 9600, dataBits: 8, stopBits: 1 });
     const wire = port.text();
-    // Primed like the Connect button (HP-GL area query), then the real job.
-    expect(wire).toContain('OH;');
+    expect(wire.startsWith('OH;')).toBe(true); // one question, then the job
     expect(wire).toMatch(/PU-?\d+,-?\d+;\nPD/);
     expect(wire).not.toContain('NaN'); // no non-finite coordinates reach the machine
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Sent to plotter'));
     expect(toast.error).not.toHaveBeenCalled();
-    // Connected now: the strip flipped and the operator was NOT pulled off the preview.
+    // The link is up; the operator was NOT pulled off their tab…
     expect(getSharedPlotterLink().status).toBe('connected');
     expect(selectedTab(c)).toBe('plotter-tab-output');
-    expect(c.querySelector('[data-plotter-link-status]')!.getAttribute('data-plotter-link-status')).toBe('connected');
-    expect(c.querySelector('[data-plotter-link-status]')!.textContent).toContain('Web Serial @ 115200');
-    expect(c.querySelector('#plotter-status-jog')).not.toBeNull();
+    // …and the machine bar is honest: the port opened, the machine has not
+    // answered — amber with the nudge on offer, not green.
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('open');
+    expect(strip(c).textContent).toContain('authorized serial port @ 9600');
+    expect(strip(c).querySelector('[data-testid="plotter-nudge"]')).not.toBeNull();
   });
 
   it('web shell, the chosen port fails to open: readable failure + Machine tab, no raw text, link left idle', async () => {
@@ -285,6 +365,7 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     installSerial({ getPorts: async () => [], requestPort: async () => port });
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
+    openTab(c, 'output');
 
     await clickAsync(footerButton(c, 'Corner tour'));
 
@@ -292,9 +373,13 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     expect(toastLog().find((l) => l.startsWith('error: '))?.split(' | ')[0]).toBe('error: Could not open the serial port');
     expect(port.written.length).toBe(0); // nothing reached the wire
     expect(selectedTab(c)).toBe('plotter-tab-machine');
-    // The status strip back on Output reports the error rather than "not connected".
-    click(c.querySelector('#plotter-tab-output')!);
-    expect(c.querySelector('[data-plotter-link-status]')!.textContent).toContain('Connection error');
+    // The machine bar reports the error rather than "not connected" — on any tab.
+    openTab(c, 'output');
+    expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('error');
+    expect(strip(c).textContent).toContain('Could not connect');
+    // In words, never the browser's raw DOMException text.
+    expect(strip(c).textContent).toContain('Another program is using this port');
+    expect(strip(c).textContent).not.toContain('Failed to execute');
   });
 
   it('desktop shell with no serial port: "No serial ports detected" hint, the link is never opened, lands on Machine', async () => {
@@ -304,6 +389,7 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     const openSpy = vi.spyOn(getSharedPlotterLink(), 'open');
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
+    openTab(c, 'output');
 
     await clickAsync(footerButton(c, 'Force test'));
 
@@ -320,6 +406,7 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     // jsdom has no navigator.serial → canSend is false, like Firefox / Safari.
     useEditor.setState({ cutPaths: [rectPath('red', '#ff0000'), rectPath('blue', '#0000ff')] });
     const c = mountDialog();
+    openTab(c, 'output');
     const row = c.querySelector<HTMLElement>('div[data-plotter-layer="#ff0000"]')!;
 
     await clickAsync(button(row, 'Send'));
@@ -330,12 +417,23 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     expect(selectedTab(c)).toBe('plotter-tab-machine');
   });
 
+  it('a shell with no serial API at all: the Cut tab offers ONE button — Save File — never a dead "Start cut"', () => {
+    useEditor.setState({ cutPaths: [rectPath('r1')] });
+    const c = mountDialog();
+    const group = c.querySelector('[aria-label="Plotter output actions"]')!;
+    const labels = Array.from(group.querySelectorAll('button')).map((b) => b.textContent);
+    expect(labels).toEqual(['Close', 'Save File']);
+    expect(c.querySelector('[data-testid="plotter-start-cut"]')).toBeNull();
+    expect(c.textContent).toContain('Direct USB sending needs the desktop app or Chrome/Edge — Save File works everywhere.');
+  });
+
   it('already connected: the gate passes at once and streams over the link (no chooser, no tab switch)', async () => {
     const requestPort = vi.fn();
     installSerial({ getPorts: async () => [], requestPort });
     const send = linkConnected();
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
+    openTab(c, 'output');
 
     await clickAsync(footerButton(c, 'Test cut'));
 
@@ -379,6 +477,7 @@ describe('PlotterDialog — a rehearsal never hides behind a real machine', () =
     const send = linkConnected();
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
+    openTab(c, 'output');
 
     await clickAsync(footerButton(c, 'Test cut'));
 
@@ -445,14 +544,11 @@ describe('PlotterDialog — Machine tab layout', () => {
     expect(pane.querySelector('div[aria-label="Cutter dialect"]')).not.toBeNull();
   });
 
-  it('connected: the status strip shows the link and "Jog & origin" jumps to the positioning card; every everyday control is there and wired', async () => {
+  it('connected: "Move head / set origin" on the Cut tab jumps to the positioning card; every everyday control is there and wired', async () => {
     const send = linkConnected();
     const c = mountDialog();
-    const strip = c.querySelector('[data-plotter-link-status]')!;
-    // A status-only fake link describes itself as "port @ <baud>".
-    expect(strip.textContent).toContain('port @ 115200');
 
-    click(c.querySelector('#plotter-status-jog')!);
+    click(button(c.querySelector('[data-plotter-pane="home"]')!, 'Move head / set origin'));
     await act(async () => { await new Promise<void>((r) => { setTimeout(r, 40); }); });
     expect(selectedTab(c)).toBe('plotter-tab-machine');
     const card = c.querySelector<HTMLElement>('#plotter-jog-card')!;
@@ -597,6 +693,9 @@ describe('PlotterDialog — path count summary', () => {
   it('counts multi-pass paths the way the machine will cut them (1 path × 3 passes = 3)', () => {
     useEditor.setState({ cutPaths: [rectPath('mp', undefined, 3)] });
     const c = mountDialog();
+    // The Cut tab's own summary line, and the Job & output footer's, agree.
+    expect(c.querySelector('[data-testid="plotter-home-summary"]')!.textContent).toContain('3 paths');
+    openTab(c, 'output');
     expect(summaryText(c)).toContain('3 paths');
     // The stats strip agrees with the summary.
     expect(c.querySelector('span[title="Estimated job time"]')!.parentElement!.textContent!.endsWith('3')).toBe(true);
@@ -605,6 +704,8 @@ describe('PlotterDialog — path count summary', () => {
   it('a single-pass path still counts once', () => {
     useEditor.setState({ cutPaths: [rectPath('r1')] });
     const c = mountDialog();
+    expect(c.querySelector('[data-testid="plotter-home-summary"]')!.textContent).toContain('1 paths');
+    openTab(c, 'output');
     expect(summaryText(c)).toContain('1 paths');
   });
 });

@@ -90,12 +90,19 @@ export interface PlotterJobSnapshot {
   /** `alarm` phase only — the machine's own words for the operator (grbl
    *  state word, virtual plotter reason); null otherwise. */
   alarmReason?: string | null;
+  /** Estimated machine time for the whole job (seconds), when the sender
+   *  could estimate it. For a machine that reports nothing this is all the
+   *  operator has: `estimatedRemaining` turns it into a countdown. */
+  estimatedSeconds: number | null;
+  /** `done` by the operator's word ("it finished") rather than by the
+   *  machine reporting idle. */
+  confirmedByOperator: boolean;
 }
 
 const IDLE: PlotterJobSnapshot = {
   phase: 'idle', kind: 'job', format: 'hpgl', unit: 'mm', sent: 0, total: 0, startedAt: 0, endedAt: null,
   etaSeconds: null, paused: false, pathsTotal: 0, pathIndex: null, position: null, positionFrame: null, execPct: null, error: null,
-  alarm: null, alarmReason: null,
+  alarm: null, alarmReason: null, estimatedSeconds: null, confirmedByOperator: false,
 };
 
 /** How long a finished job's verdict stays on screen before it clears itself. */
@@ -398,6 +405,8 @@ export const plotterJobMonitor = {
     unit: 'mm' | 'in';
     /** Pen-down paths of the payload in operator units (simulateMachineCode().cuts). */
     cuts: ReadonlyArray<ReadonlyArray<JobPoint>>;
+    /** Estimated machine time for the job (seconds) — the dialog's cut-time estimate. */
+    estimatedSeconds?: number | null;
   }): number {
     listenToLink();
     stopWatching();
@@ -407,6 +416,7 @@ export const plotterJobMonitor = {
     const id = ++jobSeq;
     jobId = id;
     jobSeen = false;
+    const estimated = job.estimatedSeconds;
     publish({
       ...IDLE,
       phase: 'sending',
@@ -417,6 +427,7 @@ export const plotterJobMonitor = {
       pathsTotal: job.cuts.length,
       pathIndex: null,
       startedAt: Date.now(),
+      estimatedSeconds: typeof estimated === 'number' && Number.isFinite(estimated) && estimated > 0 ? estimated : null,
     });
     startPositionPolling();
     return id;
@@ -425,6 +436,15 @@ export const plotterJobMonitor = {
   fail: (reason: string): void => {
     if (snapshot.phase === 'idle') return;
     publish({ phase: 'failed', error: reason, endedAt: snapshot.endedAt ?? Date.now() });
+    stopWatching();
+    scheduleDismiss();
+  },
+  /** The operator says the machine has finished — the only completion a
+   *  machine that reports nothing can have. Counted while the job is still
+   * on the machine (sent / busy / unwatched), never during the transfer. */
+  markDone: (): void => {
+    if (snapshot.phase !== 'sent' && snapshot.phase !== 'busy' && snapshot.phase !== 'unwatched') return;
+    publish({ phase: 'done', confirmedByOperator: true, endedAt: snapshot.endedAt ?? Date.now() });
     stopWatching();
     scheduleDismiss();
   },
@@ -448,6 +468,13 @@ export function formatBytes(n: number): string {
 
 /** Transfer progress in whole percent (bytes handed to the link). */
 export const jobPct = (job: PlotterJobSnapshot): number => Math.floor((job.sent / Math.max(1, job.total)) * 100);
+/** Seconds of machine time still to come by the estimate, from `now`; null
+ *  when there is no estimate or the job has not started. Never negative —
+ *  an estimate is not a promise, and "−12 s" would read as a fault. */
+export function estimatedRemaining(job: PlotterJobSnapshot, now: number): number | null {
+  if (job.estimatedSeconds === null || job.phase === 'idle' || job.startedAt <= 0) return null;
+  return Math.max(0, Math.round(job.estimatedSeconds - (now - job.startedAt) / 1000));
+}
 /** True while a job still occupies the machine (transfer or execution). An
  *  `alarm` job does not: nothing more will move on its own. */
 export const jobActive = (phase: PlotterJobPhase): boolean => phase === 'sending' || phase === 'sent' || phase === 'busy';

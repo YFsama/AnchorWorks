@@ -17,6 +17,7 @@ import { SIM_PORT, WEB_PORT, autoProbeBauds, loadLastLink, markAutoProbed, pickS
 import { clearJobLog, deleteMachine, listJobLog, listMachines, saveMachine, type MachineDraft, type MachineRecord } from '../lib/plotterRecords';
 import type { MachineProfile } from '../lib/machineProfiles';
 import { getMachineProfile } from '../lib/machineProfiles';
+import { plotterConnectSession, usePlotterConnect } from '../lib/plotterConnectSession';
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400, 250000];
 const FLOW_OPTIONS: Array<{ value: FlowControl; label: string }> = [
@@ -261,8 +262,10 @@ export function PlotterConsole(props: PlotterConsoleProps) {
   const [scanNote, setScanNote] = useState('');
   const [scanError, setScanError] = useState('');
   const [scanFound, setScanFound] = useState<AutoSetupResult | null>(null);
-  /** Bumped on every 'connected' event — the once-per-connection trigger. */
-  const [connSeq, setConnSeq] = useState(0);
+  /** Bumped on every 'connected' event — the once-per-connection trigger.
+   *  A link that is already up when this card mounts (connected from the
+   *  machine bar, then the operator opens this tab) counts as connection 1. */
+  const [connSeq, setConnSeq] = useState(() => (isUp(link) ? 1 : 0));
   const [autoIdentifying, setAutoIdentifying] = useState(false);
   const [, forceTick] = useReducer((x: number) => x + 1, 0);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -481,9 +484,22 @@ export function PlotterConsole(props: PlotterConsoleProps) {
         });
         return;
       }
-      // Prime the machine per the selected brand profile (IN + force/speed).
-      if (connectInit) {
-        push({ ts: nowMs(), dir: 'info', text: `${t('Profile init sent')}: ${connectInit}` });
+      // Nothing primes the machine at connect any more (0.21): the profile's
+      // `IN;FS;VS;` used to go out here, and `IN;` can throw away the origin
+      // the operator set on the panel. It is a button now ("Reset machine").
+      // The session has already asked the working area once; log what that
+      // was worth, in words.
+      const probe = plotterConnectSession.getSnapshot();
+      if (!link.simulated) {
+        push({
+          ts: nowMs(),
+          dir: probe.phase === 'verified' ? 'info' : 'warn',
+          text: probe.phase === 'verified'
+            ? t('The machine answered — link verified.')
+            : probe.reply === 'unclear'
+              ? t('The machine answered unreadably — the baud rate is probably wrong.')
+              : t('No reply to the working-area query — normal for Chinese clones. Nudge the head to verify by motion.'),
+        });
       }
       await loadConnectedPage();
       await refreshSimPosition();
@@ -647,11 +663,11 @@ export function PlotterConsole(props: PlotterConsoleProps) {
             dir: result.found ? 'info' : 'warn',
             text: result.found
               ? `${t('Cutter found')}: ${result.port}${chip} @ ${result.baud}${result.model ? ` — ${result.model}` : result.grblBuild ? ` — ${result.grblBuild}` : ''}`
-              : `${result.port}${chip} — ${t('No reply — suspected Chinese clone (they ignore queries). Try 9600 + a test cut.')}`,
+              : `${result.port}${chip} — ${t('No reply — a Chinese clone is likely (they ignore queries). Connect and nudge the head to verify by motion.')}`,
           });
           offerProfile(result.profileId);
         } else {
-          push({ ts: nowMs(), dir: 'warn', text: t('No cutter answered on any port — check power / cable, or connect manually and run the self-test.') });
+          push({ ts: nowMs(), dir: 'warn', text: t('No machine answered automatically — most Chinese cutters do not. Just press Connect and nudge the head to verify.') });
         }
       } else {
         toast.warn(t('Connect the cutter first (browsers cannot scan ports).'), { title: t('Identify machine') });
@@ -675,7 +691,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
   /* ------------------------------------------------------------------
    * Automatic scan + identify (plotterScan.ts), and identify-after-connect.
    * ------------------------------------------------------------------ */
-  const connNo = useRef(0);
+  const connNo = useRef(isUp(link) ? 1 : 0);
   const identifiedConn = useRef(-1);
   const probeAbort = useRef<AbortController | null>(null);
   const scanSeq = useRef(0);
@@ -1034,8 +1050,20 @@ export function PlotterConsole(props: PlotterConsoleProps) {
 
   const simulated = link.simulated;
   const rehearsal = t('Rehearsal mode — nothing is sent to a real device');
-  const statusText = simulated ? rehearsal : connected ? link.describe() : t(link.status === 'connecting' ? 'Connecting…' : link.status === 'error' ? 'Connection error' : 'Not connected');
-  const statusColor = connected ? 'bg-success' : link.status === 'connecting' ? 'bg-warning' : link.status === 'error' ? 'bg-danger' : 'bg-muted';
+  const conn = usePlotterConnect();
+  // The dot tells the truth: green only once the machine answered or the
+  // operator saw the nudge move the head; amber while the port is merely open.
+  const statusText = simulated ? rehearsal
+    : conn.phase === 'verified' ? `${t('Connected')} — ${link.describe()}`
+      : conn.phase === 'open' ? `${t('Port open — not confirmed yet')} — ${link.describe()}`
+        : t(link.status === 'connecting' ? 'Connecting…' : link.status === 'error' ? 'Connection error' : 'Not connected');
+  const statusColor = simulated || conn.phase === 'verified'
+    ? 'bg-success'
+    : link.status === 'connecting' || conn.phase === 'open'
+      ? 'bg-warning'
+      : link.status === 'error' || conn.phase === 'error'
+        ? 'bg-danger'
+        : 'bg-muted';
 
   // ---- Automatic scan, as the connection card tells it ----
   const scanPlan = connected ? null : currentScanPlan();
@@ -1100,7 +1128,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
     if (found) {
       return (
         <span className="text-[10px] text-warning" data-testid="plotter-scan-status">
-          {t('No cutter answered on any port — check power / cable, or connect manually and run the self-test.')}
+          {t('No machine answered automatically — most Chinese cutters do not. Just press Connect and nudge the head to verify.')}
         </span>
       );
     }
@@ -1239,15 +1267,28 @@ export function PlotterConsole(props: PlotterConsoleProps) {
           )}
           <div className="flex-1" />
           {connected ? (
-            <button
-              type="button"
-              id="plotter-connect-primary"
-              className="btn py-1! px-2! text-[10px]! flex items-center gap-1"
-              onClick={() => { void disconnect(); }}
-              disabled={busy || sending}
-            >
-              <Unplug size={11} aria-hidden="true" />{t('Disconnect')}
-            </button>
+            <span className="flex items-center gap-1">
+              {format === 'hpgl' && (
+                <button
+                  type="button"
+                  className="btn py-1! px-2! text-[10px]!"
+                  onClick={() => { void exec(connectInit || 'IN;'); }}
+                  disabled={busy || sending}
+                  title={t('Send the profile’s reset (IN; force; speed) now. Nothing like it is sent automatically any more — IN can throw away the origin set on the panel.')}
+                >
+                  {t('Reset machine')}
+                </button>
+              )}
+              <button
+                type="button"
+                id="plotter-connect-primary"
+                className="btn py-1! px-2! text-[10px]! flex items-center gap-1"
+                onClick={() => { void disconnect(); }}
+                disabled={busy || sending}
+              >
+                <Unplug size={11} aria-hidden="true" />{t('Disconnect')}
+              </button>
+            </span>
           ) : (
             <button
               type="button"

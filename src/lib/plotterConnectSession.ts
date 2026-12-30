@@ -22,6 +22,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { getSharedPlotterLink, toLinkOpenError, type FlowControl, type LinkEvent, type LinkOpenError } from './plotterLink';
+import { readableOpenFailure } from './plotterGate';
 import { buildNudge, classifyReply, connectReducer, initialConnectState, type ConnectAction, type ConnectState } from './plotterConnect';
 import { isTauri } from './runtime';
 import { WEB_PORT, saveLastLink } from './plotterScan';
@@ -98,7 +99,15 @@ export async function connectCutter(opts: ConnectCutterOptions): Promise<Connect
     });
   } catch (e) {
     const error = toLinkOpenError(e, isTauri() ? 'native' : 'web');
-    if (run === attempt) dispatch({ type: 'failed', detail: error.message });
+    if (run === attempt) {
+      // A chooser the operator dismissed, or nothing to open at all, is not
+      // a machine that failed: the bar goes back to "not connected". Only a
+      // port that would not open stays on screen as an error.
+      const notAFailure = error.code !== 'open-failed';
+      dispatch(notAFailure
+        ? { type: 'aborted' }
+        : { type: 'failed', detail: readableOpenFailure(error.message) });
+    }
     return { ok: false, error, state };
   }
   if (run !== attempt) return { ok: true, error: null, state };

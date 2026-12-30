@@ -197,23 +197,23 @@ describe('open-time seeding under the production (conditional) mount', () => {
   });
 
   describe('Plotter', () => {
-    it('lands on Output (the cut preview) whether or not a plotter is linked', () => {
-      // 2026-11 rework: the preview is what the dialog opens on in both cases
-      // (it used to open on Machine while nothing was linked); the connection
-      // strip on that tab is the way into the Machine tab.
+    it('lands on Cut (the main line) whether or not a plotter is linked', () => {
+      // 2026-11 rework: the preview is what the dialog opened on in both cases.
+      // 0.21: the main line — placement picture, material, Start — with the
+      // machine bar on top; the former preview page is one tab to the right.
       const link = getSharedPlotterLink();
       const realStatus = link.status;
       try {
         link.status = 'connected';
         const connected = mountLikeApp(<PlotterDialog />, { showPlotter: true });
-        expect(selectedPlotterTab(connected)).toBe('output');
+        expect(selectedPlotterTab(connected)).toBe('home');
       } finally {
         link.status = realStatus;
       }
 
       unmountAll();
       const idle = mountLikeApp(<PlotterDialog />, { showPlotter: true });
-      expect(selectedPlotterTab(idle)).toBe('output');
+      expect(selectedPlotterTab(idle)).toBe('home');
     });
   });
 });

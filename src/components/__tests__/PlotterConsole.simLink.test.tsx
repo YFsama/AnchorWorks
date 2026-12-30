@@ -284,7 +284,7 @@ describe('PlotterConsole — automatic scan', () => {
     });
     const { c, link } = mount({ webSerial: true });
     expect(await until(() => text(card(c)).includes('Last used serial port'), 3000)).toBe(true);
-    expect(await until(() => text(card(c)).includes('No cutter answered on any port'), 4000)).toBe(true);
+    expect(await until(() => text(card(c)).includes('No machine answered automatically'), 4000)).toBe(true);
     expect(opens).toBeGreaterThan(0);
     expect(requestPort).not.toHaveBeenCalled();
     expect(link.status).toBe('idle');

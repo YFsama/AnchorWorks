@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { X as XIcon } from 'lucide-react';
 import { getCanvas, subscribeViewport } from '../lib/canvasEngine';
 import { useEditor, type CanvasCutPreview, type CutPath } from '../store/editor';
-import { previewGeometry, type CutPreviewGeometry } from '../lib/cutPreview';
-import { t, useI18n } from '../lib/i18n';
+import { previewGeometry, setCanvasPreviewWanted, type CutPreviewGeometry } from '../lib/cutPreview';
+import { t, useI18n, useT } from '../lib/i18n';
 
 /**
  * Magenta-dashed overlay rendering the editor's CutPath set on top of the
@@ -28,13 +29,15 @@ import { t, useI18n } from '../lib/i18n';
  *   1. preview cut lines — same kind colours, but thin solid over a dark
  *      halo so they read apart from the dashed generated cut paths, with a
  *      dot on every closed path's start;
- *   2. machine origin — crosshair at document (0, 0) for a top-left origin
- *      or (0, paperHeightMm) for a bottom-left one, with X / Y arrows along
- *      the machine's positive axes (X points left when mirroring is on; Y
- *      points down for a top-left origin, which is where +Y maps to);
- *   3. material band — the paper height measured from the origin, as two
- *      dashed lines plus a tint; paths that leave it (or start left of the
- *      origin) turn red;
+ *   2. machine origin — crosshair where the machine's (0, 0) sits in the
+ *      document: the job's own corner for the default "job at the blade"
+ *      placement (0.21), the page corner for "job at its page position" —
+ *      with X / Y arrows along the machine's positive axes (X points left
+ *      when mirroring is on; Y points down for a top-left origin, which is
+ *      where +Y maps to);
+ *   3. material band — the material length measured from the origin, as two
+ *      dashed lines plus a tint, closed at its far edge when the width is
+ *      known; paths that leave it (or start left of the origin) turn red;
  *   4. job frame — corner brackets on the job's bounding box, its size and
  *      its offset from the origin in machine mm;
  *   5. mirror notice — and a ghost of the mirrored toolpath.
@@ -438,18 +441,24 @@ function drawPreview(
   const info = { ink, panel, tone: accent };
   const warn = { ink, panel, tone: danger };
 
-  /* 3. Material band: the paper height measured from the origin. ------- */
+  /* 3. Material band: the material length measured from the origin, running
+   *    along the machine's +X — to its far edge when the width is known,
+   *    across the view when it is not. ------------------------------- */
   const bandTop = toY(s, g.materialTopMm);
   const bandBottom = toY(s, g.materialBottomMm);
-  const bandLeft = toX(s, 0);
+  const bandLeft = toX(s, g.materialRightMm === null ? g.originMm.x : Math.min(g.originMm.x, g.materialRightMm));
+  const bandRight = g.materialRightMm === null ? s.cw : toX(s, Math.max(g.originMm.x, g.materialRightMm));
   ctx.save();
   ctx.fillStyle = withAlpha(accent, 0.05);
-  ctx.fillRect(0, bandTop, s.cw, bandBottom - bandTop);
+  ctx.fillRect(bandLeft, bandTop, bandRight - bandLeft, bandBottom - bandTop);
   ctx.restore();
-  strokeLine(ctx, 0, bandTop, s.cw, bandTop, accent, 1, [6, 4], true);
-  strokeLine(ctx, 0, bandBottom, s.cw, bandBottom, accent, 1, [6, 4], true);
-  // The material's left edge is the origin's X line.
-  strokeLine(ctx, bandLeft, bandTop, bandLeft, bandBottom, withAlpha(accent, 0.6), 1, [6, 4], false);
+  strokeLine(ctx, bandLeft, bandTop, bandRight, bandTop, accent, 1, [6, 4], true);
+  strokeLine(ctx, bandLeft, bandBottom, bandRight, bandBottom, accent, 1, [6, 4], true);
+  // The material's edge at the origin's X line, and its far edge.
+  strokeLine(ctx, toX(s, g.originMm.x), bandTop, toX(s, g.originMm.x), bandBottom, withAlpha(accent, 0.6), 1, [6, 4], false);
+  if (g.materialRightMm !== null) {
+    strokeLine(ctx, toX(s, g.materialRightMm), bandTop, toX(s, g.materialRightMm), bandBottom, withAlpha(accent, 0.6), 1, [6, 4], false);
+  }
 
   /* 5. Ghost of the mirrored toolpath, under the preview lines. -------- */
   if (g.ghostPaths) {
@@ -537,7 +546,16 @@ function drawPreview(
   drawTag(ctx, 'Y', originX, originY + dirY * (radius + reach + 10), accent);
   // Under the X arrow. A top-left origin sits on the document's top edge,
   // where the app keeps its own readout, so there the chip moves right too.
-  drawChip(ctx, t('Origin (0, 0)'), originX + radius + 8 + (dirY === 1 ? reach + 12 : 0), originY - dirY * 16, s, info);
+  // What it is called depends on the placement: the default "job at the
+  // blade" means "put the head here", the page position means "set origin".
+  drawChip(
+    ctx,
+    g.placement === 'job' ? t('Start point — put the blade here') : t('Origin (0, 0)'),
+    originX + radius + 8 + (dirY === 1 ? reach + 12 : 0),
+    originY - dirY * 16,
+    s,
+    info,
+  );
 
   /* 4. Job frame, size and offset from the origin. -------------------- */
   if (g.bboxMm && g.machineBboxMm) {
@@ -582,15 +600,20 @@ function drawPreview(
 
     const mb = g.machineBboxMm;
     drawChip(ctx, `${t('Job')}: ${fmtMm(mb.x1 - mb.x0)} × ${fmtMm(mb.y1 - mb.y0)} mm`, midX, top - 14, s, info, 'center');
-    drawChip(
-      ctx,
-      `${t('From origin')}: X ${fmtMm(mb.x0)} mm · Y ${fmtMm(mb.y0)} mm`,
-      midX,
-      top - 35,
-      s,
-      mb.x0 < -1e-6 || mb.y0 < -1e-6 ? warn : info,
-      'center',
-    );
+    if (g.placement === 'job') {
+      // The corner IS the origin: nothing to measure, one thing to do.
+      drawChip(ctx, t('Cuts from the blade’s position'), midX, top - 35, s, info, 'center');
+    } else {
+      drawChip(
+        ctx,
+        `${t('From origin')}: X ${fmtMm(mb.x0)} mm · Y ${fmtMm(mb.y0)} mm`,
+        midX,
+        top - 35,
+        s,
+        mb.x0 < -1e-6 || mb.y0 < -1e-6 ? warn : info,
+        'center',
+      );
+    }
   }
 
   const outsideCount = g.outside.reduce((n, flag) => n + (flag ? 1 : 0), 0);
@@ -606,11 +629,59 @@ function drawPreview(
     );
   }
 
-  /* Labels: material height, mirror notice, legend. ------------------- */
-  drawChip(ctx, `${t('Material height')}: ${fmtMm(preview.paperHeightMm)} mm`, s.cw - EDGE, bandBottom, s, info, 'right');
+  /* Labels: material size, mirror notice, legend. ------------------- */
+  const materialWidthMm = preview.materialWidthMm && preview.materialWidthMm > 0 ? preview.materialWidthMm : null;
+  drawChip(
+    ctx,
+    materialWidthMm !== null
+      ? `${t('Material')}: ${fmtMm(materialWidthMm)} × ${fmtMm(preview.paperHeightMm)} mm`
+      : `${t('Material height')}: ${fmtMm(preview.paperHeightMm)} mm`,
+    g.materialRightMm === null ? s.cw - EDGE : bandRight,
+    bandBottom,
+    s,
+    info,
+    'right',
+  );
   if (preview.mirror) {
     // Top-right: the app keeps its own readout in the top-left corner.
     drawChip(ctx, t('Mirror on: the machine cuts a left-right mirrored copy'), s.cw - EDGE, EDGE, s, warn, 'right');
   }
   drawChip(ctx, withCutPaths ? `${t('Cut preview')} · ${t('cut paths: dashed')}` : t('Cut preview'), EDGE, s.ch - EDGE, s, info);
+}
+
+/**
+ * The overlay's off switch, on the canvas itself. "Show on canvas" outlives
+ * the plotter dialog since 0.21 (the dialog is modal — while it is open the
+ * canvas is behind it), so the canvas has to say what these lines are and
+ * take them off again without reopening the dialog. The switch it writes
+ * is the dialog's own (cutPreview.ts), so the two never disagree.
+ */
+export function CutPreviewBadge() {
+  const t = useT();
+  const preview = useEditor(s => s.canvasCutPreview);
+  if (!preview) return null;
+  const hide = () => {
+    setCanvasPreviewWanted(false);
+    useEditor.getState().setCanvasCutPreview(null);
+  };
+  return (
+    <div
+      className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-2 rounded-full border border-border bg-panel/95 px-3 py-1 text-[11px] text-muted shadow-md"
+      role="status"
+      data-testid="cut-preview-badge"
+    >
+      <span className="h-2 w-2 shrink-0 rounded-full bg-[#ff2e9a]" aria-hidden="true" />
+      <span className="text-ink">{t('Cut preview')}</span>
+      <span>{(preview.placement ?? 'job') === 'page' ? t('as placed on the page') : t('from the start point ⊕')}</span>
+      <button
+        type="button"
+        className="btn py-0.5! px-1.5! text-[11px]! flex items-center gap-1"
+        onClick={hide}
+        aria-label={t('Hide the cut preview on the canvas')}
+        data-testid="cut-preview-hide"
+      >
+        <XIcon size={11} aria-hidden="true" />{t('Hide')}
+      </button>
+    </div>
+  );
 }

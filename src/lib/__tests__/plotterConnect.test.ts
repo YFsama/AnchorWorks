@@ -132,9 +132,9 @@ describe('which port "Connect" opens', () => {
 });
 
 describe('the nudge', () => {
-  it('HP-GL: pen up, 3 mm right, 3 mm back — ends where it started', () => {
-    expect(buildNudge('hpgl', 'mm')).toBe('PU;PR120,0;PR-120,0;');
-    expect(buildNudge('hpgl', 'in')).toBe(`PU;PR${Math.round((3 / 25.4) * 1016)},0;PR-${Math.round((3 / 25.4) * 1016)},0;`);
+  it('HP-GL: pen up, 3 mm right, 3 mm back — ends where it started, in absolute mode again', () => {
+    expect(buildNudge('hpgl', 'mm')).toBe('PU;PR120,0;PR-120,0;PA;');
+    expect(buildNudge('hpgl', 'in')).toBe(`PU;PR${Math.round((3 / 25.4) * 1016)},0;PR-${Math.round((3 / 25.4) * 1016)},0;PA;`);
   });
 
   it('G-code: two relative jogs that cancel', () => {
@@ -266,6 +266,16 @@ describe('connectCutter', () => {
     open.mockRestore();
   });
 
+  it('a chooser the operator dismissed is not an error on the bar — back to "not connected"', async () => {
+    const link = getSharedPlotterLink();
+    const open = vi.spyOn(link, 'open').mockRejectedValue(new LinkOpenError('cancelled', 'No port selected by the user.'));
+    const out = await connectCutter({ format: 'hpgl', baud: 9600 });
+    expect(out.ok).toBe(false);
+    expect(out.error?.code).toBe('cancelled'); // the caller still explains it in a toast
+    expect(out.state.phase).toBe('idle');
+    open.mockRestore();
+  });
+
   it('a silent machine ends "open, unverified" — and the nudge verifies it once confirmed', async () => {
     const link = getSharedPlotterLink();
     const open = silentPort(link);
@@ -274,7 +284,7 @@ describe('connectCutter', () => {
     expect(plotterConnectSession.getSnapshot()).toMatchObject({ phase: 'open', port: 'COM3', baud: 9600, reply: 'none' });
     await nudgeCutter('hpgl', 'mm');
     expect(plotterConnectSession.getSnapshot()).toMatchObject({ phase: 'open', nudge: 'sent' });
-    expect(send.mock.calls.map(c => String(c[0]))).toContain('PU;PR120,0;PR-120,0;');
+    expect(send.mock.calls.map(c => String(c[0]))).toContain('PU;PR120,0;PR-120,0;PA;');
     confirmNudge(true);
     expect(plotterConnectSession.getSnapshot()).toMatchObject({ phase: 'verified', nudge: 'confirmed' });
     open.mockRestore();

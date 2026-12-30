@@ -104,12 +104,14 @@ const HPGL_UNITS_PER: Record<'mm' | 'in', number> = { mm: 40, in: 1016 };
  * ending exactly where it started. Three millimetres is plainly visible and
  * audible, and small enough that a carriage parked against an end stop
  * loses nothing that matters. Y is left alone on purpose — feeding media
- * and pulling it back is where cheap cutters mis-track.
+ * and pulling it back is where cheap cutters mis-track. Ends with `PA;`:
+ * the move is relative, and whatever the operator does next (a job, a
+ * "move to coordinates") must not inherit the relative mode.
  */
 export function buildNudge(format: 'gcode' | 'hpgl', unit: 'mm' | 'in', mm = 3): string {
   if (format === 'hpgl') {
     const dist = Math.round((unit === 'mm' ? mm : mm / 25.4) * HPGL_UNITS_PER[unit]);
-    return `PU;PR${dist},0;PR-${dist},0;`;
+    return `PU;PR${dist},0;PR-${dist},0;PA;`;
   }
   const dist = (unit === 'mm' ? mm : mm / 25.4).toFixed(2);
   const modal = unit === 'mm' ? 'G21' : 'G20';
@@ -135,7 +137,8 @@ export function classifyReply(reply: string, format: 'gcode' | 'hpgl'): ReplyQua
     return 'unclear';
   }
   // HP-GL OH;: four numbers on one closed line (an echoed "OH;" may lead).
-  const lines = text.split(/[\r\n\x03]+/).map(s => s.trim()).filter(Boolean);
+  // ETX terminates a reply on a few cutters, like a line break.
+  const lines = text.replaceAll('\x03', '\n').split(/[\r\n]+/).map(s => s.trim()).filter(Boolean);
   const last = lines[lines.length - 1] ?? '';
   return /^(?:OH;)?\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/i.test(last)
     ? 'clean'
@@ -186,6 +189,11 @@ export type ConnectAction =
   | { type: 'nudge-confirmed' }
   | { type: 'nudge-failed' }
   | { type: 'closed' }
+  /** The attempt itself ended without a link (a dismissed chooser, nothing
+   *  to open): straight back to idle, even from `connecting` — unlike a
+   *  `closed` event, which may be the previous link's teardown and is
+   *  ignored while a new attempt is under way. */
+  | { type: 'aborted' }
   | { type: 'failed'; detail: string };
 
 export function connectReducer(state: ConnectState, action: ConnectAction): ConnectState {
@@ -208,6 +216,8 @@ export function connectReducer(state: ConnectState, action: ConnectAction): Conn
       return state.nudge === 'sent' ? { ...state, nudge: 'failed' } : state;
     case 'closed':
       return state.phase === 'connecting' ? state : initialConnectState;
+    case 'aborted':
+      return initialConnectState;
     case 'failed':
       return { ...initialConnectState, phase: 'error', port: state.port, baud: state.baud, auto: state.auto, detail: action.detail };
     default:

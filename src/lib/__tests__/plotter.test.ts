@@ -862,12 +862,12 @@ describe('placement — where the job sits relative to the machine origin', () =
   it('the canvas fallback (no cut paths) is placed the same way', () => {
     // buildPlotterOutput without an override reads the store / the canvas; the
     // pure helpers carry the rule, so pin them directly.
-    const lines = [{ points: [[30, 50], [80, 50]], closed: false }, { points: [[31, 21], [31, 22]], closed: false }];
+    const lines = [{ points: [[30, 50], [80, 50]] as Array<[number, number]>, closed: false }, { points: [[31, 21], [31, 22]] as Array<[number, number]>, closed: false }];
     const placed = placeJob(lines, 'job');
     expect(placed.map(p => p.points[0])).toEqual([[0, 29], [1, 0]]);
     expect(placeJob(lines, 'page')).toBe(lines);
     expect(placeJob([], 'job')).toEqual([]);
-    const atOrigin = [{ points: [[0, 0], [5, 0]], closed: false }];
+    const atOrigin = [{ points: [[0, 0], [5, 0]] as Array<[number, number]>, closed: false }];
     expect(placeJob(atOrigin, 'job')).toBe(atOrigin); // nothing to do: same array
   });
 });
@@ -900,7 +900,7 @@ describe('copies', () => {
   });
 
   it('replicateJob is total: junk counts and gaps never throw', () => {
-    const one = [{ points: [[0, 0], [1, 0]], closed: false }];
+    const one = [{ points: [[0, 0], [1, 0]] as Array<[number, number]>, closed: false }];
     expect(replicateJob(one, 1, 5)).toBe(one);
     expect(replicateJob(one, 0, 5)).toBe(one);
     expect(replicateJob(one, Number.NaN, 5)).toBe(one);
