@@ -193,6 +193,8 @@ interface EditorState {
   showPlotter: boolean;
   showEpsonMaint: boolean;
   showPrinterManager: boolean;
+  /** Printer status tool — ink, error codes + fixes, resets, print debug. */
+  showPrinterStatus: boolean;
   showPrint: boolean;
   openPrintPrep: boolean;
   showDocSettings: boolean;
@@ -238,7 +240,7 @@ interface EditorState {
   showProductionPreview: boolean;
   showGangSheet: boolean;
   showTraceArt: boolean;
-  setModal: (k: 'openPrintPrep' | 'showPlotter' | 'showEpsonMaint' | 'showPrinterManager' | 'showPrint' | 'showDocSettings' | 'showTemplates' | 'showShortcuts' | 'showCommandPalette' | 'showHelpCenter' | 'showRepeat' | 'showPreferences' | 'showKeymapEditor' | 'showCutContour' | 'showTilePrint' | 'showOutline' | 'showRecolor' | 'showVariableData' | 'showRhinestone' | 'showSimplify' | 'showTransform' | 'showRoundCorners' | 'showOffsetPath' | 'showBlend' | 'showRoughen' | 'showZigzag' | 'showPucker' | 'showTwist' | 'showFreeDistort' | 'showStar' | 'showFindReplace' | 'showSingleLineText' | 'showFreeformGradient' | 'showSaturate' | 'showHue' | 'showSplitGrid' | 'showResize' | 'showBrightness' | 'showShear' | 'showWarp' | 'showGrommets' | 'showMakeSticker' | 'showSurfaceWrap' | 'showMarginGuides' | 'showSeparations' | 'showProductionPreview' | 'showGangSheet' | 'showTraceArt', v: boolean) => void;
+  setModal: (k: 'openPrintPrep' | 'showPlotter' | 'showEpsonMaint' | 'showPrinterManager' | 'showPrinterStatus' | 'showPrint' | 'showDocSettings' | 'showTemplates' | 'showShortcuts' | 'showCommandPalette' | 'showHelpCenter' | 'showRepeat' | 'showPreferences' | 'showKeymapEditor' | 'showCutContour' | 'showTilePrint' | 'showOutline' | 'showRecolor' | 'showVariableData' | 'showRhinestone' | 'showSimplify' | 'showTransform' | 'showRoundCorners' | 'showOffsetPath' | 'showBlend' | 'showRoughen' | 'showZigzag' | 'showPucker' | 'showTwist' | 'showFreeDistort' | 'showStar' | 'showFindReplace' | 'showSingleLineText' | 'showFreeformGradient' | 'showSaturate' | 'showHue' | 'showSplitGrid' | 'showResize' | 'showBrightness' | 'showShear' | 'showWarp' | 'showGrommets' | 'showMakeSticker' | 'showSurfaceWrap' | 'showMarginGuides' | 'showSeparations' | 'showProductionPreview' | 'showGangSheet' | 'showTraceArt', v: boolean) => void;
 
   // Cut paths — vinyl-cutter geometry that lives ALONGSIDE the canvas
   // content. Contour offsets, bitmap traces, and registration marks all
@@ -385,6 +387,7 @@ export const useEditor = create<EditorState>((set) => ({
   showPlotter: false,
   showEpsonMaint: false,
   showPrinterManager: false,
+  showPrinterStatus: false,
   showPrint: false,
   openPrintPrep: false,
   showDocSettings: false,

@@ -10,6 +10,7 @@ import { toast } from '../lib/toast';
 import { useT } from '../lib/i18n';
 import { formatHMS } from '../lib/time';
 import { openErrorLogDialog } from '../lib/errorLog';
+import { getPrinterSnapshot } from '../lib/printerStatus';
 import { makeRovingKeys } from './ui/useRovingActions';
 import { ActionToolbar } from './ui/ActionToolbar';
 
@@ -79,6 +80,19 @@ export function DebugPanel({ onClose }: Props) {
     viewport: { w: window.innerWidth, h: window.innerHeight, dpr: window.devicePixelRatio },
     canvas: { zoom: canvas?.getZoom(), background: canvas?.backgroundColor, objectCount: objs.length },
     cutPaths: { count: cutPaths.length, totalLenMm: Math.round(cutLenMm) },
+    // Last printer snapshot from the status tool's shared monitor — ink,
+    // health and the issue ids, so a print bug report carries the printer's
+    // own state without the reporter having to open the tool.
+    printer: (() => {
+      const s = getPrinterSnapshot();
+      if (!s) return null;
+      return {
+        printer: s.printerLabel, virtual: s.virtual, health: s.health, transport: s.transport,
+        ink: s.ink.map(i => [i.cartridge, i.level]),
+        issues: s.issues.map(i => `${i.severity}:${i.id}`),
+        ageSec: Math.round((Date.now() - s.at) / 1000),
+      };
+    })(),
     memoryMB: mem ? Math.round(mem.usedJSHeapSize / 1048576) : null,
     keymap: snapshotKeymap(),
     log: log.slice(-100).map(l => ({ ts: l.ts, level: l.level, tag: l.tag, message: l.message })),

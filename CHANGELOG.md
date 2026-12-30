@@ -6,6 +6,89 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — printer status tool (2026-12)
+
+- **Printer status** (Production ▸ Printer status…, the top bar's More…
+  menu, the command palette): the printer's own dashboard in four tabs —
+  *Status* (ink per tank, maintenance box, page counters, model / serial /
+  firmware from the Epson ST2 block, plus the Windows queue state for any
+  printer), *Errors & fixes* (live diagnosis with cause, step-by-step
+  handling and a jump to the matching tool; an error-code lookup that takes
+  what the panel shows — `0x97`, `E-01`, `000031`, a Windows error number
+  or a light pattern), *Reset tools* (waste-ink counters read / temporary
+  reset / factory reset, EEPROM backup and restore, statistics, head
+  cleaning, nozzle check — the Epson maintenance functions, reached from the
+  error they fix, every reset double-confirmed) and *Print debug* (print
+  environment, a self-test over queue list / flags / bidirectional support /
+  raw-channel round-trip / status query / queue, five test pages through the
+  Print dialog's own pipeline, Windows queue management, a raw hex console
+  and a diagnostics export). `src/components/PrinterStatusDialog.tsx`,
+  `src/lib/printerStatus.ts`, `src/lib/printDebug.ts`.
+- **Error-code knowledge base** (`src/lib/printerErrors.ts`): Epson panel
+  codes (E-01 … E-12, W-01 / W-11 / W-14, 0x97 / 0x69 / 0xEA / 0xE1 …
+  0xE9, 0x40 / 0x50 / 0x52 / 0x9A / 0x9B, six-digit codes), light patterns,
+  ST2 error / warning ids, Windows `PRINTER_STATUS_*` / `JOB_STATUS_*`
+  flags and spooler error numbers — each with a named source (Epson
+  manual, repair community / service documentation, Windows SDK). `diagnose()`
+  merges the ST2 block, the spooler words, the queue jobs and the waste
+  readings into one severity-sorted issue list and a health verdict.
+- **Status-bar printer chip** (`src/components/PrinterStatusChip.tsx`):
+  health dot, mini ink bars and an alert count from the shared snapshot; the
+  popover lists ink and the top issues with a *Fix…* jump. Polls the Windows
+  queues every 15 s while the page is visible and never sends a job.
+- **Several printers at once**: a printer strip under the dialog's picker
+  and a *Printers* section in the chip's popover carry one card per installed
+  queue — health dot, name, Windows status word, alert count and the ink
+  bars read so far — and a click moves the whole tool to that printer (the
+  chip saves the pick for the dialog). The chip's dot is the worst health of
+  every queue and its badge the alerts summed across them (`+N` counts the
+  other queues); nothing picked yet means the first queue is the focus. Every
+  printer keeps its own snapshot, cache entry and (virtual) simulator; the
+  dialog reads the other queues in the background — spooler tier for real
+  ones, the free protocol tier for virtual ones — and the chip's first poll
+  after a cold start merges onto the cached reading instead of wiping its
+  ink and warnings. `buildPrinterOverview`, `pollWatchedSpoolerTier`,
+  `worstHealth` in `src/lib/printerStatus.ts`.
+- **Windows spooler diagnostics** (desktop app): a Rust `printer_status`
+  module reads `GetPrinter` level 2 (status / attribute words, job count),
+  `EnumJobs` level 1 (document, data type, status, pages, submitted time),
+  cancels or clears jobs and resumes / takes a queue online —
+  `src-tauri/src/printer_status.rs` → `src/lib/printerStatus.ts`.
+- **Virtual printer** (`src/lib/printerSimulator.ts`): a built-in Epson
+  EcoTank that answers the real protocol layer (ST2 status block, identity,
+  firmware, `||` EEPROM reads and writes, `rw` temporary reset) and emulates
+  the Windows queue, with eleven switchable scenarios (healthy, ink low, ink
+  out, waste ink pad overflow, paper jam, cover open, printing, queue paused,
+  offline, *Use Printer Offline* ticked, stuck job). First queue in the
+  picker; the browser and Electron builds demonstrate every diagnosis with
+  it. A second virtual queue (*Virtual printer 2 (demo)*, own simulator and
+  serial) starts low on ink, so the multi-printer views have something to
+  show in every shell. `epsonMaint.ts` gained a `virtual` transport.
+- **Print self-test and test pages** (`src/lib/printDebug.ts`): the
+  plotter-diagnostics step list for printing, with silence reported as info;
+  nozzle check, head alignment, colour bars, true-size ruler and
+  registration-mark pages built as mm-unit SVG payloads for
+  `printHtmlDocument`. The Debug panel's diagnostics blob carries the last
+  printer snapshot.
+- Full Chinese translation of the tool: 540+ dictionary entries, guarded by
+  `printerStatusI18n.test.ts` (every key the tool renders) and the
+  knowledge-base completeness test in `printerErrors.test.ts`.
+- Tests: `printerSimulator`, `printerStatus`, `printerErrors`, `printDebug`
+  (vitest), the dialog and the status-bar chip in jsdom
+  (`PrinterStatusDialog.test.tsx`, `PrinterStatusChip.test.tsx`), the Chinese
+  coverage guard, and `tests/e2e/printer-status.spec.ts` end to end on the
+  built app (menu entry, virtual printer read, scenario re-diagnosis, code
+  lookup, double-confirmed resets, print debug tab, status-bar chip, two
+  printers at once). Help Center topic *Printer status*.
+- Verified: `tsc`, ESLint, vitest (195 files) and `cargo test --lib
+  printer_status` (4) green; the seven-step Playwright spec on the production
+  build; every tab, the strip and the chip popover checked by eye in English
+  and Chinese. **Not verified on hardware**: no real Epson was queried while
+  the tool was built — the protocol tier is the maintenance dialog's existing
+  transport and the Windows queue reads share the `printers.rs` enumeration;
+  the knowledge base is documentation-sourced, so confirm a code against the
+  printer's own manual before acting on it.
+
 ### Added — printer management and print-then-cut (2026-12)
 
 - **Printer manager** (Production ▸ Printer manager…, the top bar's More…

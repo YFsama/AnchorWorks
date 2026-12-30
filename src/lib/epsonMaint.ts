@@ -18,6 +18,9 @@
 import { callNative } from './runtime';
 import { EPSON_MODELS, type EpsonModelEntry } from './epsonModels';
 import { toHex } from './hex';
+import { VIRTUAL_PRINTER_ID, getVirtualPrinter, isVirtualPrinter } from './printerSimulator';
+
+export { VIRTUAL_PRINTER_ID, isVirtualPrinter };
 
 export interface EpsonPrinter {
   name: string;
@@ -32,8 +35,10 @@ export async function listEpsonPrinters(): Promise<EpsonPrinter[]> {
   return ports ?? [];
 }
 
-/** One RAW send + read cycle. Returns reply bytes (may be empty). */
+/** One RAW send + read cycle. Returns reply bytes (may be empty).
+ *  The virtual printer answers from its simulator in every shell. */
 export async function epsonTransact(printer: string, hex: string, readMs = 700): Promise<Uint8Array> {
+  if (isVirtualPrinter(printer)) return epsonVirtualTransact(hex, readMs, printer);
   const replyHex = await callNative<string>(
     'epson_raw_transact',
     { printer, hex: hex.replace(/[\s,:-]+/g, ''), readMs, maxRead: 4096 },
@@ -41,6 +46,15 @@ export async function epsonTransact(printer: string, hex: string, readMs = 700):
   );
   if (!replyHex) return new Uint8Array(0);
   return parseHex(replyHex);
+}
+
+/** One exchange with a built-in virtual printer (any shell): its simulator
+ *  answers synchronously; a short delay keeps the log readable. */
+export async function epsonVirtualTransact(hex: string, readMs = 30, printer: string = VIRTUAL_PRINTER_ID): Promise<Uint8Array> {
+  const clean = hex.replace(/[\s,:-]+/g, '');
+  const reply = clean ? getVirtualPrinter(printer).write(parseHex(clean)) : new Uint8Array(0);
+  await new Promise<void>(resolve => setTimeout(resolve, readMs));
+  return reply;
 }
 
 /* ------------------------------------------------------------------ *
@@ -176,6 +190,10 @@ export interface St2Status {
   status?: string;
   errors: string[];
   warnings: string[];
+  /** Raw ST2 error / warning ids behind `errors` / `warnings` — what the
+   *  knowledge base (printerErrors.ts) maps onto entries. */
+  errorIds: number[];
+  warningIds: number[];
   ink: St2InkEntry[];
   maintenanceBoxes: St2MaintenanceBox[];
   serial?: string;
@@ -187,13 +205,15 @@ export interface St2Status {
   unknown: Array<{ type: number; hex: string }>;
 }
 
-const ST2_STATUS_IDS: Record<number, string> = {
+/** ST2 status names — i18n keys (the status tool translates them). */
+export const ST2_STATUS_IDS: Record<number, string> = {
   0x00: 'Error', 0x01: 'Self printing', 0x02: 'Busy', 0x03: 'Waiting',
   0x04: 'Idle (ready)', 0x05: 'Paused', 0x07: 'Cleaning', 0x08: 'Factory state',
   0x0a: 'Shutdown', 0x0f: 'Nozzle check', 0x11: 'Ink charging',
 };
 
-const ST2_ERROR_IDS: Record<number, string> = {
+/** ST2 error names — i18n keys (the status tool translates them). */
+export const ST2_ERROR_IDS: Record<number, string> = {
   0x00: 'Fatal error', 0x02: 'Cover open', 0x04: 'Paper jam', 0x05: 'Ink out',
   0x06: 'Paper out', 0x0c: 'Paper size/type/path error',
   0x10: 'Waste ink pad counter overflow', 0x1a: 'Cartridge cover open',
@@ -235,7 +255,7 @@ export function parseSt2Status(bytes: Uint8Array): St2Status | null {
   const lenP = bytes[base + 11] | (bytes[base + 12] << 8);
   const payloadStart = base + 13;
   const payloadEnd = Math.min(bytes.length, payloadStart + lenP);
-  const out: St2Status = { errors: [], warnings: [], ink: [], maintenanceBoxes: [], unknown: [] };
+  const out: St2Status = { errors: [], warnings: [], errorIds: [], warningIds: [], ink: [], maintenanceBoxes: [], unknown: [] };
   let i = payloadStart;
   while (i + 1 < payloadEnd) {
     const type = bytes[i];
@@ -247,10 +267,14 @@ export function parseSt2Status(bytes: Uint8Array): St2Status | null {
         if (item.length > 0) out.status = ST2_STATUS_IDS[item[0]] ?? `code 0x${item[0].toString(16)}`;
         break;
       case 0x02:
-        for (const b of item) out.errors.push(ST2_ERROR_IDS[b] ?? `error 0x${b.toString(16)}`);
+        for (const b of item) {
+          out.errorIds.push(b);
+          out.errors.push(ST2_ERROR_IDS[b] ?? `error 0x${b.toString(16)}`);
+        }
         break;
       case 0x04:
         for (const b of item) {
+          out.warningIds.push(b);
           if (b >= 0x10 && b <= 0x17) out.warnings.push(`Ink low (slot ${b - 0x10})`);
           else if (b === 0x44) out.warnings.push('Black print mode');
           else if (b >= 0x51 && b <= 0x54) out.warnings.push(`Cleaning disabled (slot ${b - 0x51})`);
@@ -377,8 +401,13 @@ export interface EpsonScriptStep {
   readMs: number;
 }
 
-/** Run interleaved write/read steps inside ONE RAW job. */
+/** Run interleaved write/read steps inside ONE RAW job. The virtual
+ *  printer takes the steps in order against its simulator. */
 export async function epsonScript(printer: string, steps: EpsonScriptStep[]): Promise<Uint8Array[]> {
+  if (isVirtualPrinter(printer)) {
+    const sim = getVirtualPrinter(printer);
+    return steps.map(step => sim.write(parseHex(step.hex || '00')));
+  }
   const replies = await callNative<string[]>(
     'epson_raw_script',
     { printer, steps },
@@ -585,8 +614,11 @@ export type EpsonLogFn = (dir: 'tx' | 'rx' | 'info' | 'err', text: string) => vo
 
 /** 'bare' = escputil-style packets straight after the D4 entry (default);
  *  'd4' = full IEEE 1284.4 handshake session for newer firmware;
- *  'snmp' = network path over UDP (needs `host`). */
-export type EpsonTransport = 'bare' | 'd4' | 'snmp';
+ *  'snmp' = network path over UDP (needs `host`);
+ *  'virtual' = the built-in virtual printer (printerSimulator.ts) — works
+ *  in every shell, so the whole maintenance flow is demonstrable without
+ *  hardware and testable end to end. */
+export type EpsonTransport = 'bare' | 'd4' | 'snmp' | 'virtual';
 
 /** Shared options for every high-level flow. */
 export interface EpsonCtrlOptions {
@@ -600,6 +632,9 @@ export interface EpsonCtrlOptions {
 async function ctrlExchange(
   printer: string, frames: number[][], transport: EpsonTransport, readMs: number, host?: string,
 ): Promise<Uint8Array> {
+  if (transport === 'virtual' || isVirtualPrinter(printer)) {
+    return epsonVirtualTransact(hexOf(frames.flat()), 12, printer);
+  }
   if (transport === 'snmp') {
     if (!host) throw new Error('SNMP transport needs a printer IP address.');
     const out: number[] = [];

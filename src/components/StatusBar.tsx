@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { MousePointer2, Move, Hash, Magnet, Crosshair, Target, Maximize2, ChevronLeft, ChevronRight, ChevronUp, Scissors, Usb } from 'lucide-react';
+import { MousePointer2, Move, Hash, Magnet, Crosshair, Target, Maximize2, ChevronLeft, ChevronRight, ChevronUp, Scissors, Usb, Printer } from 'lucide-react';
 import { useEditor } from '../store/editor';
 import { useT } from '../lib/i18n';
 import { zoomToArtboard, zoomToPercent } from '../lib/canvasEngine';
@@ -16,6 +16,10 @@ import { makeRovingKeys, type RovingEvent } from './ui/useRovingActions';
 // the import fires then, so the chip is live a beat after first paint and
 // the link.subscribe stream starts as early as it usefully can.
 const PlotterStatusChip = lazy(() => import('./PlotterStatusChip').then(m => ({ default: m.PlotterStatusChip })));
+// The printer chip (ink levels, errors, quick fixes) rides the same
+// delay-mount + skeleton pattern: it pulls the status monitor, the error
+// knowledge base and the Epson protocol layer with it.
+const PrinterStatusChip = lazy(() => import('./PrinterStatusChip').then(m => ({ default: m.PrinterStatusChip })));
 
 export function StatusBar() {
   const t = useT();
@@ -228,6 +232,13 @@ export function StatusBar() {
         ) : (
           <PlotterChipSkeleton />
         )}
+        {plotterMounted ? (
+          <Suspense fallback={<PrinterChipSkeleton />}>
+            <PrinterStatusChip />
+          </Suspense>
+        ) : (
+          <PrinterChipSkeleton />
+        )}
         <Badge active={gridVisible} icon={<Hash size={11} aria-hidden="true" />} label={t('GRID')} onToggle={() => setGridVisible(!gridVisible)} />
         <Badge active={snapEnabled} icon={<Magnet size={11} aria-hidden="true" />} label={t('SNAP')} onToggle={() => setSnapEnabled(!snapEnabled)} />
         <Badge active={smartGuides} icon={<Crosshair size={11} aria-hidden="true" />} label={t('GUIDES')} onToggle={() => setSmartGuidesEnabled(!smartGuides)} />
@@ -267,6 +278,24 @@ function PlotterChipSkeleton() {
         <span className="inline-block h-2 w-2 rounded-full bg-muted" />
         <Usb size={11} aria-hidden="true" className="text-muted" />
         <span className="text-muted">{t('Plotter')}</span>
+        <ChevronUp size={10} aria-hidden="true" className="text-muted" />
+      </span>
+    </span>
+  );
+}
+
+/** Skeleton for the delay-mounted PrinterStatusChip — same idea as
+ *  PlotterChipSkeleton: the real chip's idle shape (dot + printer glyph +
+ *  label + chevron, all muted), decorative only so it never joins the
+ *  toolbar's arrow-key roving focus while the chunk streams in. */
+function PrinterChipSkeleton() {
+  const t = useT();
+  return (
+    <span className="relative" aria-hidden="true">
+      <span className="flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[10px] tabular-nums">
+        <span className="inline-block h-2 w-2 rounded-full bg-muted" />
+        <Printer size={11} aria-hidden="true" className="text-muted" />
+        <span className="text-muted">{t('Printer')}</span>
         <ChevronUp size={10} aria-hidden="true" className="text-muted" />
       </span>
     </span>

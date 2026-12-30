@@ -1534,6 +1534,72 @@ function buildTopics(t: (k: string) => string): Topic[] {
       ),
     },
     {
+      id: 'printer-status',
+      category: t('Printing'),
+      title: t('Printer status'),
+      keywords: t('printer status ink levels error code reset waste ink pad maintenance box print debug self test nozzle check'),
+      body: () => (
+        <>
+          <P>
+            <em>Production → Printer status…</em> (also the top bar <em>More…</em> menu and the
+            command palette) is the printer's own dashboard: ink levels, the error it is
+            showing with the recommended handling, the reset tools and a print-debug page.
+            The status bar chip mirrors it while you work.
+          </P>
+          <H>Status</H>
+          <P>
+            Pick a queue; the tool reads the Epson status block (ST2) — ink per tank, the
+            maintenance box, the page counters, model, serial and firmware — plus the
+            Windows queue state, which works for any printer. Auto-refresh re-reads while the
+            dialog is open; the chip only reads the Windows queue and never sends a job.
+            Protocol queries are RAW jobs and show up in the Windows queue for a moment.
+          </P>
+          <H>Several printers</H>
+          <P>
+            With more than one queue installed, a strip under the picker carries a card per
+            printer — health, name, Windows status, alerts and the ink read so far — and a
+            click moves the whole tool to that printer. The chip watches every queue: its
+            dot is the worst health among them, its badge the alerts added up, and its
+            popover lists each printer to pick from. Other printers are read in the
+            background (the Windows queue only; the virtual ones fully), so nothing extra
+            is ever sent to a real printer.
+          </P>
+          <H>Errors & fixes</H>
+          <UL>
+            <li><strong>Live diagnosis</strong> — every issue on the printer with its cause, step-by-step fixes and a button that jumps to the matching tool</li>
+            <li><strong>Look up an error code</strong> — type what the panel shows: 0x97, E-01, 000031, a Windows error number, or describe the lights. Codes vary by model; confirm with the manual. Each entry names its source (Epson manual, repair community, Windows SDK)</li>
+          </UL>
+          <P>
+            The lookup needs no printer on the line — a printer in a hard error state usually
+            answers nothing at all, so typing the panel code is the path that always works.
+          </P>
+          <H>Reset tools</H>
+          <P>
+            Waste ink pad counters (read, temporary reset, factory reset), EEPROM backup and
+            restore, statistics, head cleaning and nozzle check — the same functions as{' '}
+            <em>Epson maintenance</em>, reachable from the error they fix. Resets rewrite
+            persistent counters: run them only right after servicing the pads or replacing
+            the maintenance box, and every reset asks twice.
+          </P>
+          <H>Print debug</H>
+          <UL>
+            <li><strong>Print environment</strong> — shell, print transport, window and DPI: the facts that decide where a print goes</li>
+            <li><strong>Print self-test</strong> — runtime, queue list, queue flags, bidirectional support, the raw channel round-trip with its latency, the status query and the queue; silence is info, never a failure</li>
+            <li><strong>Test pages</strong> — nozzle check, head alignment, colour bars, a true-size ruler and registration marks, sent through the same pipeline as the Print dialog (print at 100 % / Actual size)</li>
+            <li><strong>Windows queue</strong> — the jobs waiting; cancel or clear them, resume a paused queue</li>
+            <li><strong>Raw command console</strong> — hex in, the decoded reply out; <em>Export diagnostics report</em> saves everything for a bug report</li>
+          </UL>
+          <H>Virtual printer</H>
+          <P>
+            Without a printer — in a browser, in Electron, or on a machine with no Epson —
+            the first queue is a virtual EcoTank. Switch its scenario to rehearse every
+            diagnosis: ink low, waste ink pad overflow, paper jam, offline, a stuck job.
+            Nothing reaches a real queue.
+          </P>
+        </>
+      ),
+    },
+    {
       id: 'print-bleed',
       category: t('Printing'),
       title: t('Bleed & margins'),
