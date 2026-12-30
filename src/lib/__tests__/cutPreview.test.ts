@@ -160,8 +160,10 @@ describe('cutPathBBox / paperHeightToMm', () => {
 });
 
 describe('previewGeometry — document → machine mapping', () => {
+  // These cases pin the PAGE-anchored numbers; the job-anchored default has
+  // its own describe below.
   const preview = (over: Partial<CanvasCutPreview> = {}): CanvasCutPreview => ({
-    paths: [SQUARE, MARK], originBottomLeft: true, paperHeightMm: 210, mirror: false, ...over,
+    paths: [SQUARE, MARK], originBottomLeft: true, paperHeightMm: 210, mirror: false, placement: 'page', ...over,
   });
 
   it('bottom-left origin: the origin sits at the document bottom-left and Y is flipped', () => {
@@ -203,9 +205,18 @@ describe('previewGeometry — document → machine mapping', () => {
     expect([g.machineBboxMm!.x1 - g.machineBboxMm!.x0, g.machineBboxMm!.y1 - g.machineBboxMm!.y0]).toEqual([75, 65]);
     // Mirroring keeps the job's bounding box, so a job that starts left of
     // the origin still reaches negative machine X after the flip.
-    const stray = previewGeometry({ paths: [outline('s', [[-5, 20], [10, 20]])], originBottomLeft: true, paperHeightMm: 210, mirror: true });
+    const stray = previewGeometry({ paths: [outline('s', [[-5, 20], [10, 20]])], originBottomLeft: true, paperHeightMm: 210, mirror: true, placement: 'page' });
     expect(stray.outside).toEqual([true]);
     expect(stray.machineBboxMm!.x0).toBe(-5);
+  });
+
+  it('a known material width flags what runs past it and names its far edge', () => {
+    const wide = previewGeometry(preview({ paths: [SQUARE], materialWidthMm: 60 }));
+    expect(wide.outside).toEqual([true]); // the square reaches x = 80
+    expect(wide.materialRightMm).toBe(60);
+    expect(previewGeometry(preview({ paths: [SQUARE], materialWidthMm: 600 })).outside).toEqual([false]);
+    expect(previewGeometry(preview({ paths: [SQUARE], materialWidthMm: 0 })).materialRightMm).toBeNull(); // 0 = not told
+    expect(previewGeometry(preview({ paths: [SQUARE] })).materialRightMm).toBeNull();
   });
 
   it('handles an empty preview', () => {
@@ -214,13 +225,15 @@ describe('previewGeometry — document → machine mapping', () => {
     expect(g.machineBboxMm).toBeNull();
     expect(g.outside).toEqual([]);
     expect(g.originMm).toEqual({ x: 0, y: 0 });
+    expect(g.placement).toBe('job'); // the default when nothing is said
+    expect(g.materialRightMm).toBeNull();
   });
 
   it('toCanvasCutPreview pairs a result with the Plotter settings as the store payload', () => {
     useEditor.setState({ cutPaths: [SQUARE, RED] });
     const result = computeCanvasCutPreview({ mutedColors: ['#ff0000'] });
-    const payload = toCanvasCutPreview(result, { originBottomLeft: false, paperHeightMm: 148, mirror: true });
-    expect(payload).toEqual({ paths: [SQUARE], originBottomLeft: false, paperHeightMm: 148, mirror: true });
+    const payload = toCanvasCutPreview(result, { originBottomLeft: false, paperHeightMm: 148, mirror: true, placement: 'job', materialWidthMm: 610 });
+    expect(payload).toEqual({ paths: [SQUARE], originBottomLeft: false, paperHeightMm: 148, mirror: true, placement: 'job', materialWidthMm: 610 });
     expect('source' in payload).toBe(false);
   });
 });
@@ -269,5 +282,60 @@ describe('canvasCutPreview store slice', () => {
     expect(state.value).toBe('state-0');
     expect(useEditor.getState().cutPaths).toEqual([]);
     expect(useEditor.getState().canvasCutPreview).toMatchObject({ paperHeightMm: 100, mirror: true });
+  });
+});
+
+describe("previewGeometry — 'job' placement (the default since 0.21)", () => {
+  // Artwork drawn well away from the page corner, as it usually is.
+  const ART = outline('art', [[120, 150], [220, 150], [220, 250], [120, 250], [120, 150]]);
+  const job = (over: Partial<CanvasCutPreview> = {}): CanvasCutPreview => ({
+    paths: [ART], originBottomLeft: true, paperHeightMm: 210, mirror: false, ...over,
+  });
+
+  it('bottom-left origin: the job\'s lower-left IS the origin — wherever the art sat on the page', () => {
+    const g = previewGeometry(job());
+    expect(g.placement).toBe('job');
+    expect(g.originMm).toEqual({ x: 120, y: 250 });
+    expect(g.machineBboxMm).toEqual({ x0: 0, y0: 0, x1: 100, y1: 100 });
+    // The material runs up from the origin line for the page length.
+    expect(g.materialTopMm).toBe(250 - 210);
+    expect(g.materialBottomMm).toBe(250);
+    expect(g.outside).toEqual([false]);
+  });
+
+  it("a different paper height moves nothing — the generator's placeJob cancels the flip constant", () => {
+    const a = previewGeometry(job({ paperHeightMm: 297 }));
+    const b = previewGeometry(job({ paperHeightMm: 210 }));
+    expect(a.machineBboxMm).toEqual(b.machineBboxMm);
+    expect(a.originMm).toEqual(b.originMm);
+  });
+
+  it('top-left origin: the job\'s UPPER-left is the origin, Y down from there', () => {
+    const g = previewGeometry(job({ originBottomLeft: false }));
+    expect(g.originMm).toEqual({ x: 120, y: 150 });
+    expect(g.machineBboxMm).toEqual({ x0: 0, y0: 0, x1: 100, y1: 100 });
+    expect(g.materialTopMm).toBe(150);
+    expect(g.materialBottomMm).toBe(360);
+  });
+
+  it('mirror: the origin moves to the job\'s far side and +X points left', () => {
+    const g = previewGeometry(job({ mirror: true }));
+    expect(g.xSign).toBe(-1);
+    expect(g.originMm).toEqual({ x: 220, y: 250 });
+    expect(g.machineBboxMm).toEqual({ x0: 0, y0: 0, x1: 100, y1: 100 });
+  });
+
+  it('only the material can be left: too tall for the page length, too wide for a known roll', () => {
+    expect(previewGeometry(job({ paperHeightMm: 80 })).outside).toEqual([true]);
+    expect(previewGeometry(job({ paperHeightMm: 100 })).outside).toEqual([false]);
+    expect(previewGeometry(job({ materialWidthMm: 60 })).outside).toEqual([true]);
+    expect(previewGeometry(job({ materialWidthMm: 100 })).outside).toEqual([false]);
+    expect(previewGeometry(job({ materialWidthMm: 600 })).materialRightMm).toBe(120 + 600);
+    expect(previewGeometry(job({ materialWidthMm: 600, mirror: true })).materialRightMm).toBe(220 - 600);
+  });
+
+  it('nothing to measure: the origin falls back to the page corner', () => {
+    const g = previewGeometry({ paths: [], originBottomLeft: true, paperHeightMm: 210, mirror: false });
+    expect(g.originMm).toEqual({ x: 0, y: 210 });
   });
 });

@@ -397,13 +397,18 @@ describe('reply formats read by the project parsers', () => {
 });
 
 describe('real generator output', () => {
+  // Default placement is 'job': the rectangle's corner nearest the origin
+  // lands AT the origin — the operator puts the head where the cut should
+  // start and it starts there, wherever the art sat on the page.
+  const AT_ORIGIN = [[0, 30], [50, 30], [50, 0], [0, 0], [0, 30]];
+
   it('cuts a closed rectangle from generateHPGL: four edges, ends where it started', () => {
     const sim = hpgl();
     chunked(sim, job('hpgl'), 16);
     const cut = sim.segments.filter(s => s.penDown);
     expect(cut).toHaveLength(1);
-    // originBottomLeft: document y maps to 210 − y.
-    expect(cut[0].points).toEqual([[10, 200], [60, 200], [60, 170], [10, 170], [10, 200]]);
+    // Bottom-left origin: document (10..60, 10..40) → the job's lower-left at (0, 0), Y up.
+    expect(cut[0].points).toEqual(AT_ORIGIN);
     const [start] = cut[0].points;
     expect(cut[0].points.at(-1)).toEqual(start);
     expect(sim.stats.cutLengthMm).toBeCloseTo(160, 6);
@@ -418,16 +423,23 @@ describe('real generator output', () => {
     chunked(sim, job('gcode'), 11);
     const cut = sim.segments.filter(s => s.penDown);
     expect(cut).toHaveLength(1);
-    expect(cut[0].points).toEqual([[10, 200], [60, 200], [60, 170], [10, 170], [10, 200]]);
+    expect(cut[0].points).toEqual(AT_ORIGIN);
     expect(Math.abs(sim.stats.cutLengthMm - 160)).toBeLessThan(0.5);
     expect(sim.segments.map(s => s.penDown)).toEqual([false, true, false]);
     expect(sim.position).toEqual({ x: 0, y: 0, penDown: false });
   });
 
-  it('top-left origin output stays inside the same material', () => {
+  it('page placement keeps the rectangle where the document had it', () => {
+    const sim = hpgl();
+    chunked(sim, job('hpgl', { ...CUT_OPTS, placement: 'page' }), 16);
+    // originBottomLeft: document y maps to 210 − y.
+    expect(sim.segments.filter(s => s.penDown)[0].points).toEqual([[10, 200], [60, 200], [60, 170], [10, 170], [10, 200]]);
+  });
+
+  it('top-left origin: the job\'s UPPER-left sits at the origin, Y down', () => {
     const sim = gcode();
     feed(sim, job('gcode', { ...CUT_OPTS, originBottomLeft: false }));
-    expect(sim.segments.filter(s => s.penDown)[0].points).toEqual(RECT.points);
+    expect(sim.segments.filter(s => s.penDown)[0].points).toEqual([[0, 0], [50, 0], [50, 30], [0, 30], [0, 0]]);
     expect(Math.abs(sim.stats.cutLengthMm - 160)).toBeLessThan(0.5);
   });
 

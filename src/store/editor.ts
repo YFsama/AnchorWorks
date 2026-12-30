@@ -65,6 +65,12 @@ export interface CanvasCutPreview {
   paperHeightMm: number;
   /** Mirroring is on: the machine cuts a left-right mirrored copy of the design. */
   mirror: boolean;
+  /** Where the job sits relative to the origin (Plotter `placement`):
+   *  'job' (default) = the job's corner nearest the origin IS the origin;
+   *  'page' = the page corner is the origin. Missing reads as 'job'. */
+  placement?: 'job' | 'page';
+  /** Loaded material width in mm, when told; null / undefined = unknown. */
+  materialWidthMm?: number | null;
 }
 
 /**

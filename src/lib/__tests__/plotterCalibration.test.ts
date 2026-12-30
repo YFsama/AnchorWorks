@@ -470,7 +470,8 @@ describe('drift test', () => {
 });
 
 describe('dry run', () => {
-  const job = (format: 'hpgl' | 'gcode', o: PlotterOptions, spindle = false) => buildPlotterOutput(format, { ...o, optimize: false, ...(spindle ? { spindle: { rpm: 1000 } } : {}) }, [
+  // Page placement: these cases pin the document positions the dry run walks.
+  const job = (format: 'hpgl' | 'gcode', o: PlotterOptions, spindle = false) => buildPlotterOutput(format, { ...o, optimize: false, placement: 'page', ...(spindle ? { spindle: { rpm: 1000 } } : {}) }, [
     { points: [[10, 10], [60, 10], [60, 40], [10, 40], [10, 10]], closed: true },
     { points: [[20, 20], [30, 30]], closed: false },
   ]);

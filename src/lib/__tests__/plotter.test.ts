@@ -11,6 +11,8 @@ import {
   savePlotterPrefs,
   loadPlotterPrefs,
   applyDriftToPolylines,
+  placeJob,
+  replicateJob,
 } from '../plotter';
 import { simulateMachineCode } from '../hpglDebug';
 import { previewGeometry } from '../cutPreview';
@@ -286,7 +288,7 @@ describe('generateHPGL', () => {
   // positioning patterns are emitted without it; a job keeps it.
   it('initialize: false leaves out every IN; in every dialect, and nothing else', () => {
     const polylines = [{ points: [[1, 1], [2, 1]] as Array<[number, number]>, closed: false }];
-    for (const dialect of ['bare', 'roland-camm', 'graphtec-fc'] as const) {
+    for (const dialect of ['roland-camm', 'graphtec-fc'] as const) {
       const opts = { ...defaultPlotterOptions, dialect, graphtecForce: 20, graphtecSpeed: 5 };
       const job = generateHPGL(polylines, opts);
       const mark = generateHPGL(polylines, { ...opts, initialize: false });
@@ -294,6 +296,20 @@ describe('generateHPGL', () => {
       expect(mark, dialect).not.toMatch(/(?<![A-Za-z])IN;/);
       expect(mark.split('\n'), dialect).toEqual(job.split('\n').filter(l => l !== 'IN;')); // nothing else differs
     }
+  });
+
+  // The bare dialect relied on `IN;` to select absolute plotting. Without it
+  // the mode is whatever the last jog left (`PR`), and every coordinate of the
+  // pattern would be read as a relative move — so the header says `PA;`.
+  it('initialize: false on the bare dialect adds PA; where IN; used to be', () => {
+    const polylines = [{ points: [[1, 1], [2, 1]] as Array<[number, number]>, closed: false }];
+    const opts = { ...defaultPlotterOptions, dialect: 'bare' as const };
+    const job = generateHPGL(polylines, opts);
+    const mark = generateHPGL(polylines, { ...opts, initialize: false });
+    expect(job.split('\n').slice(0, 2)).toEqual(['IN;', 'SP1;']);
+    expect(mark.split('\n').slice(0, 2)).toEqual(['SP1;', 'PA;']);
+    expect(mark.split('\n').slice(2)).toEqual(job.split('\n').slice(2)); // the geometry is untouched
+    expect(mark).not.toMatch(/(?<![A-Za-z])IN;/);
   });
 });
 
@@ -644,11 +660,12 @@ describe('drift compensation at the plotter output seam', () => {
   // compensated (sensor reference frame) nor widen the domain.
   // HP-GL units are mm*40; optimize off keeps input order (all three kinds
   // share rank 0, and the partition is stable); originBottomLeft off keeps
-  // raw document y.
+  // raw document y; page placement keeps the document position these
+  // hand-computed coordinates are written in.
   const topSquare = { points: [[10, 10], [20, 10], [20, 20], [10, 20]] as Array<[number, number]>, closed: true, kind: 'manual' };
   const bottomSquare = { points: [[10, 100], [20, 100], [20, 90], [10, 90]] as Array<[number, number]>, closed: true, kind: 'manual' };
   const bottomRegmark = { points: [[50, 90], [60, 90], [60, 100], [50, 100]] as Array<[number, number]>, closed: true, kind: 'regmark' };
-  const baseOpts = { ...defaultPlotterOptions, optimize: false, originBottomLeft: false };
+  const baseOpts = { ...defaultPlotterOptions, optimize: false, originBottomLeft: false, placement: 'page' as const };
   const puStarts = (out: string): Array<[number, number]> =>
     out.split('\n')
       .filter((l) => /^PU-?\d+(\.\d+)?,-?\d+(\.\d+)?;$/.test(l))
@@ -707,7 +724,7 @@ describe('drift compensation — default origin flip + prefs round-trip + canvas
     // paperHeightUnits = 200 the bottom sample sits at machine Y = 100. The
     // +0.5 mm down-cut sample must move the cut UP: machine Y +0.5 → 100.5
     // → 4020 plotter units; dx is unaffected by the y flip (−1 mm → 360).
-    const flipped = { ...defaultPlotterOptions, optimize: false, originBottomLeft: true, paperHeightUnits: 200, drift };
+    const flipped = { ...defaultPlotterOptions, optimize: false, originBottomLeft: true, paperHeightUnits: 200, placement: 'page' as const, drift };
     const out = buildPlotterOutput('hpgl', flipped, [topSquare, bottomSquare]);
     expect(puStarts(out)).toEqual([
       [400, (200 - 10) * 40],        // top: no compensation
@@ -796,5 +813,122 @@ describe('postProcess — overcutMm / bladeOffsetMm are millimetres in every uni
     expect(extraMm).toBeGreaterThan(0);
     expect(extraInch).toBeGreaterThan(0);
     expect(extraMm / extraInch).toBeCloseTo(25.4, 3);
+  });
+});
+
+describe('placement — where the job sits relative to the machine origin', () => {
+  // A rectangle drawn away from the page corner, as artwork usually is.
+  const rect: { points: Array<[number, number]>; closed: boolean; kind: string } = { points: [[30, 50], [80, 50], [80, 20], [30, 20], [30, 50]], closed: true, kind: 'manual' };
+  const starts = (out: string): Array<[number, number]> =>
+    out.split('\n')
+      .filter(l => /^PU-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?;$/.test(l))
+      .slice(0, -1) // footer park
+      .map(l => l.slice(2, -1).split(',').map(Number) as [number, number]);
+  const base = { ...defaultPlotterOptions, optimize: false, overcutMm: 0 };
+
+  it("default 'job': the job's lower-left corner IS the origin (bottom-left origin, Y up)", () => {
+    const out = buildPlotterOutput('hpgl', base, [rect]);
+    // doc (30,50) is the rectangle's top-left on the page = its lower-left with Y up.
+    expect(starts(out)).toEqual([[0, 0]]);
+    expect(out).toContain('PU0,0;\nPD2000,0,2000,1200,0,1200,0,0;');
+  });
+
+  it("'job' with a top-left origin puts the job's UPPER-left at the origin, Y down", () => {
+    const out = buildPlotterOutput('hpgl', { ...base, originBottomLeft: false }, [rect]);
+    expect(starts(out)).toEqual([[0, 1200]]); // (30,50) − (30,20) = (0, 30 mm)
+    expect(out).toContain('PU0,1200;\nPD2000,1200,2000,0,0,0,0,1200;');
+  });
+
+  it("'job' no longer depends on the page height — the old trap", () => {
+    const a = buildPlotterOutput('hpgl', { ...base, paperHeightUnits: 210 }, [rect]);
+    const b = buildPlotterOutput('hpgl', { ...base, paperHeightUnits: 297 }, [rect]);
+    expect(a).toBe(b);
+  });
+
+  it("'page' keeps the document position (Y flipped for a bottom-left origin)", () => {
+    const out = buildPlotterOutput('hpgl', { ...base, placement: 'page', paperHeightUnits: 210 }, [rect]);
+    expect(starts(out)).toEqual([[1200, 6400]]); // (30, 210 − 50) mm
+  });
+
+  it("a mirrored 'job' still sits at the origin", () => {
+    const out = buildPlotterOutput('hpgl', { ...base, mirror: true }, [rect]);
+    // Mirrored about the job's own centre the first point is now its right
+    // edge; the placed job still starts at the origin on both axes.
+    const allX = [...out.matchAll(/P[UD]([\d,]+);/g)].flatMap(m => m[1].split(',').map(Number).filter((_, i) => i % 2 === 0));
+    expect(Math.min(...allX)).toBe(0);
+    expect(starts(out)[0]).toEqual([2000, 0]);
+  });
+
+  it('the canvas fallback (no cut paths) is placed the same way', () => {
+    // buildPlotterOutput without an override reads the store / the canvas; the
+    // pure helpers carry the rule, so pin them directly.
+    const lines = [{ points: [[30, 50], [80, 50]], closed: false }, { points: [[31, 21], [31, 22]], closed: false }];
+    const placed = placeJob(lines, 'job');
+    expect(placed.map(p => p.points[0])).toEqual([[0, 29], [1, 0]]);
+    expect(placeJob(lines, 'page')).toBe(lines);
+    expect(placeJob([], 'job')).toEqual([]);
+    const atOrigin = [{ points: [[0, 0], [5, 0]], closed: false }];
+    expect(placeJob(atOrigin, 'job')).toBe(atOrigin); // nothing to do: same array
+  });
+});
+
+describe('copies', () => {
+  const square = { points: [[0, 0], [10, 0], [10, 5], [0, 5], [0, 0]] as Array<[number, number]>, closed: true, kind: 'manual' };
+  const base = { ...defaultPlotterOptions, optimize: false, overcutMm: 0 };
+  const starts = (out: string): Array<[number, number]> =>
+    out.split('\n')
+      .filter(l => /^PU-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?;$/.test(l))
+      .slice(0, -1)
+      .map(l => l.slice(2, -1).split(',').map(Number) as [number, number]);
+
+  it('three copies in a row, 5 mm apart, each cut complete before the next', () => {
+    const out = buildPlotterOutput('hpgl', { ...base, copies: 3, copyGapUnits: 5 }, [square]);
+    // The square's first point is its top edge on the page = its upper edge with Y up.
+    expect(starts(out)).toEqual([[0, 200], [600, 200], [1200, 200]]); // 10 + 5 = 15 mm pitch
+    expect(out).toContain('PU600,200;\nPD1000,200,1000,0,600,0,600,200;');
+  });
+
+  it('one copy (the default) is byte-identical to no copies option at all', () => {
+    const { copies: _c, copyGapUnits: _g, ...bare } = defaultPlotterOptions;
+    expect(buildPlotterOutput('hpgl', { ...bare, optimize: false }, [square])).toBe(buildPlotterOutput('hpgl', base, [square]));
+  });
+
+  it('G-code rows the copies the same way', () => {
+    const out = buildPlotterOutput('gcode', { ...base, copies: 2, copyGapUnits: 1 }, [square]);
+    const travels = [...out.matchAll(/^G0 X([\d.]+) Y([\d.]+) F\d+$/gm)].map(m => [Number(m[1]), Number(m[2])]);
+    expect(travels.slice(0, 2)).toEqual([[0, 5], [11, 5]]); // 10 + 1 = 11 mm pitch, upper edge 5 mm up
+  });
+
+  it('replicateJob is total: junk counts and gaps never throw', () => {
+    const one = [{ points: [[0, 0], [1, 0]], closed: false }];
+    expect(replicateJob(one, 1, 5)).toBe(one);
+    expect(replicateJob(one, 0, 5)).toBe(one);
+    expect(replicateJob(one, Number.NaN, 5)).toBe(one);
+    expect(replicateJob(one, 2.9, Number.NaN)).toHaveLength(2); // floors, gap 0
+    expect(replicateJob([], 5, 5)).toEqual([]);
+  });
+});
+
+describe('placement and copies survive the prefs round-trip', () => {
+  it('keeps placement, material width, copies, gap and the IN toggle; drops junk to defaults', async () => {
+    savePlotterPrefs({
+      format: 'hpgl', materialId: '', baud: 9600, flowControl: 'none', lastPort: '', profileId: '',
+      baudManual: true, autoConnect: false,
+      opts: { ...defaultPlotterOptions, placement: 'page', materialWidthUnits: 610, copies: 4, copyGapUnits: 12, initialize: false },
+    });
+    const loaded = loadPlotterPrefs();
+    expect(loaded.opts).toMatchObject({ placement: 'page', materialWidthUnits: 610, copies: 4, copyGapUnits: 12, initialize: false });
+    expect(loaded).toMatchObject({ baudManual: true, autoConnect: false });
+    savePlotterPrefs({
+      format: 'hpgl', materialId: '', baud: 9600, flowControl: 'none', lastPort: '', profileId: '',
+      opts: { ...defaultPlotterOptions, placement: 'nonsense' as 'page', copies: -3, copyGapUnits: Number.NaN },
+    });
+    expect(loadPlotterPrefs().opts).toMatchObject({ placement: 'job', copies: 1, copyGapUnits: 5 });
+  });
+
+  it('a prefs blob from before 0.21 (no placement field) reads as the new default', () => {
+    const { placement: _p, copies: _c, copyGapUnits: _g, materialWidthUnits: _m, ...legacy } = defaultPlotterOptions;
+    savePlotterPrefs({ format: 'hpgl', materialId: '', baud: 115200, flowControl: 'none', lastPort: 'COM3', profileId: '', opts: legacy });
+    expect(loadPlotterPrefs().opts?.placement).toBe('job');
   });
 });

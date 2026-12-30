@@ -349,6 +349,8 @@ export class PlotterLink {
   /** Lifetime traffic counters for the console's status line. */
   txBytes = 0;
   rxBytes = 0;
+  /** Bytes that arrived since the line came up — "did the machine say ANYTHING?" */
+  rxSinceOpen = 0;
   /** AbortController of the in-flight JOB send (set by the dialog's
    *  streamJob). Exposed so the status-bar chip can Stop a job even when
    *  the plotter dialog is closed. Null while no job is streaming. */
@@ -430,6 +432,7 @@ export class PlotterLink {
     this.baud = opts.baud;
     this.flowControl = opts.flowControl ?? 'none';
     this.rxBuf = [];
+    this.rxSinceOpen = 0;
     // A new line: queries queued for the old one are not asked of this one.
     this.session += 1;
     try {
@@ -707,6 +710,7 @@ export class PlotterLink {
   private handleRx(bytes: Uint8Array): void {
     if (bytes.length === 0) return;
     this.rxBytes += bytes.length;
+    this.rxSinceOpen += bytes.length;
     this.rxBuf.push(...bytes);
     this.emit({ type: 'rx', text: toDisplayAscii(bytes), bytes: bytes.length, ts: Date.now(), raw: bytes });
     // A terminator (or any of them) may hand the reply to the question on the

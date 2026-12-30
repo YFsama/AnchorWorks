@@ -49,8 +49,9 @@ export interface CanvasCutPreviewResult {
   source: CanvasCutPreviewSource;
 }
 
-/** The three Plotter settings the overlay needs alongside the paths. */
-export type CanvasCutPreviewSettings = Pick<CanvasCutPreview, 'originBottomLeft' | 'paperHeightMm' | 'mirror'>;
+/** The Plotter settings the overlay needs alongside the paths. */
+export type CanvasCutPreviewSettings = Pick<CanvasCutPreview, 'originBottomLeft' | 'paperHeightMm' | 'mirror'>
+  & Partial<Pick<CanvasCutPreview, 'placement' | 'materialWidthMm'>>;
 
 export interface CanvasCutPreviewOptions {
   /** Colours muted in the dialog's cut-by-colour list; paths carrying one are dropped. */
@@ -73,13 +74,19 @@ export interface CutPreviewGeometry {
   originMm: { x: number; y: number };
   /** Direction the machine's +X axis points in the document: right, or left when mirrored. */
   xSign: 1 | -1;
-  /** Top edge of the material band in document mm (always the document's y = 0). */
+  /** Top edge of the material band in document mm (the band runs along the
+   *  machine's +Y from the origin line for the page / material length). */
   materialTopMm: number;
   /** Bottom edge of the material band in document mm. */
   materialBottomMm: number;
-  /** Per path: true when a point lands outside the material band or left of
-   *  the origin (negative machine X). Mirroring flips the job about its own
-   *  centre, so the bounding box — and this test — is the same either way. */
+  /** Document x of the material's far edge when its width is known, else null. */
+  materialRightMm: number | null;
+  /** Placement this geometry was computed for. */
+  placement: 'job' | 'page';
+  /** Per path: true when a point lands outside the material band, past its
+   *  width, or on the wrong side of the origin (negative machine X or Y).
+   *  Mirroring flips the job about its own centre, so the bounding box — and
+   *  this test — is the same either way. */
   outside: boolean[];
   /** Mirrored copy of the paths (where the blade really goes), or null when mirroring is off. */
   ghostPaths: CutPath[] | null;
@@ -177,34 +184,69 @@ export function toCanvasCutPreview(result: CanvasCutPreviewResult, settings: Can
     originBottomLeft: settings.originBottomLeft,
     paperHeightMm: settings.paperHeightMm,
     mirror: settings.mirror,
+    ...(settings.placement ? { placement: settings.placement } : {}),
+    ...(settings.materialWidthMm !== undefined ? { materialWidthMm: settings.materialWidthMm } : {}),
   };
 }
 
-/** Overlay geometry for a preview, following the generator's document → machine mapping. */
+/**
+ * Overlay geometry for a preview, following the generator's document → machine mapping.
+ *
+ * With `placement: 'job'` (the default since 0.21) the machine origin sits on
+ * the job's own corner — its lower-left for a bottom-left origin, upper-left
+ * for a top-left one, on the far side when mirrored — exactly as
+ * plotter.ts `placeJob` puts it: the blade starts where the operator left
+ * the head, wherever the art sat on the page. With `'page'` the origin is
+ * the page corner and `paperHeightMm` is the page height that flips Y:
+ *
+ *   machine Y = originY − doc Y   (bottom-left)   /   doc Y − originY   (top-left)
+ *   machine X = |mirror ? (x0 + x1) − doc X : doc X| − originX
+ */
 export function previewGeometry(preview: CanvasCutPreviewSettings & Pick<CanvasCutPreviewResult, 'paths'>): CutPreviewGeometry {
   const { paths, originBottomLeft, paperHeightMm, mirror } = preview;
+  const placement = preview.placement ?? 'job';
+  const materialWidth = preview.materialWidthMm && preview.materialWidthMm > 0 ? preview.materialWidthMm : null;
   const bboxMm = cutPathBBox(paths);
   const axis = bboxMm ? bboxMm.x0 + bboxMm.x1 : 0;
   const toX = (x: number): number => (mirror ? axis - x : x);
-  const toY = (y: number): number => (originBottomLeft ? paperHeightMm - y : y);
+  // The machine origin in the document: the job's own corner, or the page's.
+  const originMm = placement === 'job' && bboxMm
+    ? { x: mirror ? bboxMm.x1 : bboxMm.x0, y: originBottomLeft ? bboxMm.y1 : bboxMm.y0 }
+    : { x: 0, y: originBottomLeft ? paperHeightMm : 0 };
+  const toY = (y: number): number => (originBottomLeft ? originMm.y - y : y - originMm.y);
+  // Machine X of a document x. Mirrored, the blade path is the ghost and the
+  // machine's +X runs leftwards from the origin; page-anchored jobs keep the
+  // ghost's own x (the pinned mapping), job-anchored ones count from the
+  // job's far edge so the job always spans 0..width.
+  const machineX = (x: number): number => (placement === 'job' && mirror ? originMm.x - toX(x) : toX(x) - originMm.x);
   const span = (a: number, b: number): [number, number] => [Math.min(a, b), Math.max(a, b)];
   const machineBboxMm = bboxMm
     ? (() => {
-        const [mx0, mx1] = span(toX(bboxMm.x0), toX(bboxMm.x1));
+        const [mx0, mx1] = span(machineX(bboxMm.x0), machineX(bboxMm.x1));
         const [my0, my1] = span(toY(bboxMm.y0), toY(bboxMm.y1));
         return { x0: mx0, y0: my0, x1: mx1, y1: my1 };
       })()
     : null;
-  const outside = paths.map(path => path.points.some(([x, y]) =>
-    x < -OUTSIDE_EPS || y < -OUTSIDE_EPS || y > paperHeightMm + OUTSIDE_EPS,
-  ));
+  const outside = paths.map(path => path.points.some(([x, y]) => {
+    if (materialWidth !== null && machineX(x) > materialWidth + OUTSIDE_EPS) return true;
+    if (placement === 'page') {
+      // Left of the origin, above the page, below the material.
+      return x < -OUTSIDE_EPS || y < -OUTSIDE_EPS || y > paperHeightMm + OUTSIDE_EPS;
+    }
+    // 'job': the job's corner is the origin, so it is never on the wrong
+    // side of it — what can fail is the material it is cut on.
+    return toY(y) > paperHeightMm + OUTSIDE_EPS;
+  }));
   return {
     bboxMm,
     machineBboxMm,
-    originMm: { x: 0, y: originBottomLeft ? paperHeightMm : 0 },
+    originMm,
     xSign: mirror ? -1 : 1,
-    materialTopMm: 0,
-    materialBottomMm: paperHeightMm,
+    // The material runs along the machine's +Y for the page / material length.
+    materialTopMm: originBottomLeft ? originMm.y - paperHeightMm : originMm.y,
+    materialBottomMm: originBottomLeft ? originMm.y : originMm.y + paperHeightMm,
+    materialRightMm: materialWidth === null ? null : originMm.x + (mirror ? -materialWidth : materialWidth),
+    placement,
     outside,
     ghostPaths: mirror
       ? paths.map(path => ({ ...path, id: `${path.id}#mirror`, points: path.points.map(([x, y]) => [axis - x, y] as [number, number]) }))

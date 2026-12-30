@@ -36,6 +36,25 @@ export interface PlotterOptions {
   penUpZ: number;
   originBottomLeft: boolean;
   paperHeightUnits: number;
+  /** Where the job sits relative to the machine origin.
+   *   'job'  (default) — the job's corner nearest the origin IS the origin:
+   *            with a bottom-left origin the lower-left of the cut lands right
+   *            where the blade is, with a top-left origin the upper-left. What
+   *            an operator expects of a cutter ("start where I put the head"),
+   *            and immune to the page-size trap below.
+   *   'page' — the job keeps its place on the document: the page corner is
+   *            the origin and `paperHeightUnits` is the page height that
+   *            flips Y for a bottom-left origin (print-and-cut, page-true work).
+   *  Undefined reads as 'job' for a prefs blob written before 0.21 only when
+   *  it carries no marker; `defaultPlotterOptions` sets it explicitly. */
+  placement?: 'job' | 'page';
+  /** Width of the loaded material in the output unit; 0 / undefined = not
+   *  told. Known, the fit check can say when a job runs off the roll. */
+  materialWidthUnits?: number;
+  /** Number of copies to cut in one job (≥ 1), laid out in a row along X. */
+  copies?: number;
+  /** Gap between copies, in the output unit. */
+  copyGapUnits?: number;
   curveTolerance: number; // px tolerance for flattening curves
   /** HP-GL only — dialect picks the right wrapper commands per cutter brand. */
   dialect: HpglDialect;
@@ -154,6 +173,9 @@ export const defaultPlotterOptions: PlotterOptions = {
   penUpZ: 5,
   originBottomLeft: true,
   paperHeightUnits: 210, // A4 height in mm
+  placement: 'job',
+  copies: 1,
+  copyGapUnits: 5,
   curveTolerance: 0.5,
   dialect: 'bare',
   rolandOvercutUnits: 25,
@@ -185,10 +207,14 @@ export interface PlotterPrefs {
   format: 'gcode' | 'hpgl';
   materialId: string;
   baud: number;
+  /** True once the operator set the baud themselves — such a rate is never second-guessed. */
+  baudManual?: boolean;
   flowControl: SerialFlowControl;
   lastPort: string;
   /** Selected machine-profile id (see machineProfiles.ts), '' = none. */
   profileId: string;
+  /** Reconnect to the last machine when the dialog opens (default true). */
+  autoConnect?: boolean;
 }
 
 export function savePlotterPrefs(p: PlotterPrefs): void {
@@ -214,6 +240,8 @@ export function loadPlotterPrefs(): Partial<PlotterPrefs> {
     if (p.flowControl === 'none' || p.flowControl === 'hardware' || p.flowControl === 'software') out.flowControl = p.flowControl;
     if (typeof p.lastPort === 'string') out.lastPort = p.lastPort;
     if (typeof p.profileId === 'string') out.profileId = p.profileId;
+    if (typeof p.baudManual === 'boolean') out.baudManual = p.baudManual;
+    if (typeof p.autoConnect === 'boolean') out.autoConnect = p.autoConnect;
   } catch { /* corrupt blob — treat as absent */ }
   return out;
 }
@@ -231,6 +259,11 @@ function sanitizePlotterOptions(o: Partial<PlotterOptions>): PlotterOptions {
     penUpZ: num(o.penUpZ, d.penUpZ, -100, 100),
     originBottomLeft: typeof o.originBottomLeft === 'boolean' ? o.originBottomLeft : d.originBottomLeft,
     paperHeightUnits: num(o.paperHeightUnits, d.paperHeightUnits, 1, 10000),
+    placement: o.placement === 'page' ? 'page' : 'job',
+    materialWidthUnits: num(o.materialWidthUnits, 0, 0, 100000),
+    copies: Math.round(num(o.copies, d.copies!, 1, 200)),
+    copyGapUnits: num(o.copyGapUnits, d.copyGapUnits!, 0, 1000),
+    ...(typeof o.initialize === 'boolean' ? { initialize: o.initialize } : {}),
     curveTolerance: num(o.curveTolerance, d.curveTolerance, 0.01, 20),
     dialect: o.dialect === 'roland-camm' || o.dialect === 'graphtec-fc' ? o.dialect : 'bare',
     rolandOvercutUnits: num(o.rolandOvercutUnits, d.rolandOvercutUnits, 0, 200),
@@ -699,7 +732,9 @@ function hpglDialectHeader(opts: PlotterOptions, pageW: number, pageH: number): 
     parts.push('PA;');
     return parts;
   }
-  return initialize ? ['IN;', 'SP1;'] : ['SP1;'];
+  // Without `IN;` (which selects absolute plotting) the mode is whatever the
+  // last jog left behind — `PR` — so say it: every coordinate below is absolute.
+  return initialize ? ['IN;', 'SP1;'] : ['SP1;', 'PA;'];
 }
 
 /** Dialect-specific closing statements. Roland ejects (`!PG;`) unless the
@@ -824,7 +859,52 @@ export function buildPlotterOutput(
   } else {
     polylines = postProcess(polylines, opts);
   }
+  // Placement and copies come last, in machine orientation: by now Y is
+  // already flipped for a bottom-left origin and the job is mirrored if it
+  // will be, so "the corner nearest the origin" means what the blade sees.
+  polylines = replicateJob(placeJob(polylines, opts.placement ?? 'job'), opts.copies ?? 1, opts.copyGapUnits ?? 0);
   return format === 'gcode' ? generateGCode(polylines, opts) : generateHPGL(polylines, opts);
+}
+
+/**
+ * 'job' placement: slide the finished geometry so its corner nearest the
+ *  origin sits AT the origin — lower-left for a bottom-left origin, upper-
+ *  left for a top-left one. The operator puts the head where the cut should
+ * start and it starts there; where the artwork sits on the document page no
+ * longer matters. 'page' leaves everything where the document had it.
+ */
+export function placeJob(polylines: Polyline[], placement: 'job' | 'page'): Polyline[] {
+  if (placement === 'page' || polylines.length === 0) return polylines;
+  let minX = Infinity;
+  let minY = Infinity;
+  for (const pl of polylines) for (const [x, y] of pl.points) {
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || (minX === 0 && minY === 0)) return polylines;
+  return polylines.map(pl => ({ ...pl, points: pl.points.map(([x, y]) => [x - minX, y - minY] as [number, number]) }));
+}
+
+/**
+ * `copies` of a (placed) job in a row along X, `gap` apart in the job's
+ *  unit. Each copy is cut complete before the next begins — the head travels
+ *  between copies, never through a finished one.
+ */
+export function replicateJob(polylines: Polyline[], copies: number, gap: number): Polyline[] {
+  const n = Math.max(1, Math.floor(Number.isFinite(copies) ? copies : 1));
+  if (n === 1 || polylines.length === 0) return polylines;
+  let maxX = -Infinity;
+  for (const pl of polylines) for (const [x] of pl.points) if (x > maxX) maxX = x;
+  if (!Number.isFinite(maxX)) return polylines;
+  const pitch = maxX + Math.max(0, Number.isFinite(gap) ? gap : 0);
+  const out: Polyline[] = [];
+  for (let i = 0; i < n; i++) {
+    const dx = i * pitch;
+    for (const pl of polylines) {
+      out.push(i === 0 ? pl : { closed: pl.closed, points: pl.points.map(([x, y]) => [x + dx, y] as [number, number]) });
+    }
+  }
+  return out;
 }
 
 /** The horizontal mirror line of a whole job (`minX + maxX` of its cut
