@@ -71,6 +71,10 @@ export interface CanvasCutPreview {
   placement?: 'job' | 'page';
   /** Loaded material width in mm, when told; null / undefined = unknown. */
   materialWidthMm?: number | null;
+  /** Copies in a row and the gap between them (mm): a copy that would leave a
+   *  known material width is drawn like any path outside the material. */
+  copies?: number;
+  copyGapMm?: number;
 }
 
 /**

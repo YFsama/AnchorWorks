@@ -322,7 +322,7 @@ export function PlotterHomePane({
                     type="button"
                     className="inline-flex items-center gap-0.5 text-[10px] text-accent2 hover:underline"
                     onClick={() => setOpts(o => ({ ...o, paperHeightManual: false }))}
-                    title={t(`Follow the document height again (${Math.round(docHeightMm)} mm).`)}
+                    title={t('Follow the document height again ({n} mm).').replace('{n}', String(Math.round(docHeightMm)))}
                   >
                     <RotateCcw size={10} aria-hidden="true" />{t('document')}
                   </button>

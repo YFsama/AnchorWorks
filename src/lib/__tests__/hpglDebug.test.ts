@@ -20,12 +20,12 @@ import {
 } from '../hpglDebug';
 
 describe('buildJog', () => {
-  it('emits a pen-up relative move in HP-GL plotter units (mm)', () => {
-    expect(buildJog('hpgl', 10, 5, 'mm')).toBe('PU;PR400,200;');
+  it('emits a pen-up relative move in HP-GL plotter units (mm) — and leaves absolute mode behind', () => {
+    expect(buildJog('hpgl', 10, 5, 'mm')).toBe('PU;PR400,200;PA;');
   });
 
   it('converts inches to 1016 units per inch', () => {
-    expect(buildJog('hpgl', 1, -1, 'in')).toBe('PU;PR1016,-1016;');
+    expect(buildJog('hpgl', 1, -1, 'in')).toBe('PU;PR1016,-1016;PA;');
   });
 
   it('emits a grbl incremental jog for gcode', () => {
@@ -456,10 +456,18 @@ describe('sniffFormat', () => {
 });
 
 describe('buildMoveTo', () => {
-  it('emits an absolute pen-up move in HP-GL plotter units', () => {
-    expect(buildMoveTo('hpgl', 10, 5, 'mm')).toBe('PU400,200;');
-    expect(buildMoveTo('hpgl', 1, 0, 'in')).toBe('PU1016,0;');
-    expect(buildMoveTo('hpgl', 0, 0, 'mm')).toBe('PU0,0;'); // home
+  it('emits an absolute pen-up move in HP-GL plotter units — saying PA; first', () => {
+    expect(buildMoveTo('hpgl', 10, 5, 'mm')).toBe('PA;PU400,200;');
+    expect(buildMoveTo('hpgl', 1, 0, 'in')).toBe('PA;PU1016,0;');
+    expect(buildMoveTo('hpgl', 0, 0, 'mm')).toBe('PA;PU0,0;'); // home
+  });
+
+  it('the Feed quick command moves relatively and hands absolute mode back too', async () => {
+    const { QUICK_COMMANDS } = await import('../hpglDebug');
+    for (const c of QUICK_COMMANDS.filter(cmd => (cmd.formats ?? []).includes('hpgl') && /PR/.test(cmd.command))) {
+      expect(c.command.endsWith('PA;'), c.id).toBe(true);
+    }
+    expect(QUICK_COMMANDS.find(c => c.id === 'feed')?.command).toBe('PU;PR0,-2000;PA;');
   });
 
   it('emits an absolute grbl jog for gcode', () => {

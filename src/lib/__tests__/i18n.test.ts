@@ -257,4 +257,36 @@ describe('plotter terminology (zh)', () => {
     }
     expect(failures, `${failures.length} cutter strings still use the old terms:\n${failures.join('\n')}`).toEqual([]);
   });
+
+  // The main line is the screen an operator meets first, and the Chinese UI
+  // must be whole there: elsewhere an untranslated key falls back to English
+  // by design, on the cutter surfaces that is a half-translated dialog. A
+  // t(`…${x}…`) template can never be translated (its key changes with the
+  // value): those take a "{n}" placeholder key and .replace('{n}', …).
+  it('every t() string on the cutter surfaces has a zhDict entry — and no t(`…${…}…`) template', () => {
+    const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+    const files: string[] = [];
+    (function walk(dir: string): void {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, entry.name);
+        if (entry.isDirectory()) { if (entry.name !== '__tests__') walk(p); }
+        else if (PLOTTER_FILE.test(p.replace(/\\/g, '/'))) files.push(p);
+      }
+    })(srcRoot);
+    const dictKeys = new Set(Object.keys(zhDict));
+    const missing: string[] = [];
+    const templates: string[] = [];
+    for (const f of files) {
+      const rel = f.replace(/\\/g, '/').replace(/^.*\/src\//, '');
+      const text = readFileSync(f, 'utf8');
+      for (const m of text.matchAll(/\bt\(\s*(['"])((?:[^\\]|\\.)*?)\1/g)) {
+        if (!dictKeys.has(unescapeLiteral(m[2]))) missing.push(`${rel}: t(${m[1]}${m[2]}${m[1]})`);
+      }
+      for (const m of text.matchAll(/\bt\(\s*`([^`]*)`\s*\)/g)) {
+        if (m[1].includes('${')) templates.push(`${rel}: t(\`${m[1]}\`)`);
+      }
+    }
+    expect(missing, `${missing.length} cutter strings have no zhDict entry:\n${missing.join('\n')}`).toEqual([]);
+    expect(templates, `${templates.length} t() templates cannot be translated — use a "{n}" placeholder key and .replace('{n}', …):\n${templates.join('\n')}`).toEqual([]);
+  });
 });

@@ -4,6 +4,7 @@ import {
 } from '../cutPreview';
 import { useEditor, type CanvasCutPreview, type CutPath } from '../../store/editor';
 import { History } from '../history';
+import { replicateJob } from '../plotter';
 
 /**
  * Canvas cut preview data layer. The rule under test is the Plotter dialog's
@@ -219,6 +220,23 @@ describe('previewGeometry — document → machine mapping', () => {
     expect(previewGeometry(preview({ paths: [SQUARE] })).materialRightMm).toBeNull();
   });
 
+  it('copies count: the last copy in the row is the one that leaves a known width', () => {
+    const row = (copies: number) => previewGeometry(preview({ paths: [SQUARE], placement: 'job', materialWidthMm: 130, copies, copyGapMm: 5 }));
+    // The square is 60 mm wide; the generator's pitch is its far edge plus the gap.
+    expect(row(1)).toMatchObject({ outside: [false], copies: 1, rowEndMm: 60 });
+    expect(row(2)).toMatchObject({ outside: [false], rowEndMm: 125 }); // 65..125 — inside 130
+    expect(row(3)).toMatchObject({ outside: [true], rowEndMm: 190 }); // the third copy reaches 190
+    // Nothing said about copies is one copy; so are nonsense values.
+    expect(previewGeometry(preview({ paths: [SQUARE], placement: 'job', materialWidthMm: 130 }))).toMatchObject({ copies: 1, rowEndMm: 60 });
+    expect(previewGeometry(preview({ paths: [SQUARE], placement: 'job', materialWidthMm: 130, copies: -2 }))).toMatchObject({ copies: 1, outside: [false] });
+    // Page placement keeps the job's offset, and the pitch is still its far edge plus the gap: 20..80, then 105..165.
+    expect(previewGeometry(preview({ paths: [SQUARE], placement: 'page', materialWidthMm: 150, copies: 2, copyGapMm: 5 }))).toMatchObject({ outside: [true], rowEndMm: 165 });
+    // The same pitch as the output: plotter.ts replicateJob on the same job.
+    const copy = replicateJob([{ points: [[0, 0], [60, 0], [60, 40], [0, 40], [0, 0]], closed: true }], 3, 5);
+    const farEdge = Math.max(...copy.map(p => Math.max(...p.points.map(([x]) => x))));
+    expect(farEdge).toBe(row(3).rowEndMm);
+  });
+
   it('handles an empty preview', () => {
     const g = previewGeometry({ paths: [], originBottomLeft: false, paperHeightMm: 210, mirror: false });
     expect(g.bboxMm).toBeNull();
@@ -227,6 +245,7 @@ describe('previewGeometry — document → machine mapping', () => {
     expect(g.originMm).toEqual({ x: 0, y: 0 });
     expect(g.placement).toBe('job'); // the default when nothing is said
     expect(g.materialRightMm).toBeNull();
+    expect(g.copies).toBe(1);
   });
 
   it('toCanvasCutPreview pairs a result with the Plotter settings as the store payload', () => {
@@ -235,6 +254,7 @@ describe('previewGeometry — document → machine mapping', () => {
     const payload = toCanvasCutPreview(result, { originBottomLeft: false, paperHeightMm: 148, mirror: true, placement: 'job', materialWidthMm: 610 });
     expect(payload).toEqual({ paths: [SQUARE], originBottomLeft: false, paperHeightMm: 148, mirror: true, placement: 'job', materialWidthMm: 610 });
     expect('source' in payload).toBe(false);
+    expect(toCanvasCutPreview(result, { originBottomLeft: false, paperHeightMm: 148, mirror: false, copies: 3, copyGapMm: 5 })).toMatchObject({ copies: 3, copyGapMm: 5 });
   });
 });
 

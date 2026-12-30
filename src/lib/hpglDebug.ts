@@ -45,15 +45,17 @@ export const QUICK_COMMANDS: QuickCommand[] = [
   { id: 'feed-hold', label: 'Pause', command: '!', description: 'Feed hold — decelerate and pause motion (grbl).', expectsReply: false, formats: ['gcode'] },
   { id: 'resume', label: 'Resume', command: '~', description: 'Cycle resume — continue after a feed hold (grbl).', expectsReply: false, formats: ['gcode'] },
   { id: 'machine-status', label: 'Machine status', command: 'OS;', description: 'Ask for the HP-GL machine status word (OS).', expectsReply: true, formats: ['hpgl'] },
-  { id: 'feed', label: 'Feed 50 mm', command: 'PU;PR0,-2000;', description: 'Advance media 50 mm toward the operator with the blade up.', expectsReply: false, formats: ['hpgl'] },
+  { id: 'feed', label: 'Feed 50 mm', command: 'PU;PR0,-2000;PA;', description: 'Advance media 50 mm toward the operator with the blade up.', expectsReply: false, formats: ['hpgl'] },
   { id: 'eject', label: 'Eject', command: '!PG;', description: 'Eject / advance the sheet (Roland CAMM !PG).', expectsReply: false, formats: ['hpgl'] },
 ];
 
-/** Jog the carriage by `dx`/`dy` in the operator's unit (Y up). Pen stays up. */
+/** Jog the carriage by `dx`/`dy` in the operator's unit (Y up). Pen stays
+ *  up, and HP-GL is left in absolute mode (`PA;` after the relative move):
+ *  the next "move to coordinates" or job must not inherit `PR`. */
 export function buildJog(format: OutputFormat, dx: number, dy: number, unit: 'mm' | 'in', feedMmMin = 3000): string {
   if (format === 'hpgl') {
     const per = unit === 'mm' ? 40 : 1016; // HP-GL plotter units per unit
-    return `PU;PR${Math.round(dx * per)},${Math.round(dy * per)};`;
+    return `PU;PR${Math.round(dx * per)},${Math.round(dy * per)};PA;`;
   }
   const feed = Math.max(100, Math.round(feedMmMin));
   const modal = unit === 'mm' ? 'G21' : 'G20';
@@ -71,12 +73,13 @@ export function buildSetOrigin(format: OutputFormat): string {
 }
 
 /** Absolute move with the pen up — "go to X,Y" for positioning checks,
- *  plus the classic "return to origin" (0,0). HP-GL: our job headers put
- *  the machine in PA mode, where `PU x,y;` is absolute. */
+ *  plus the classic "return to origin" (0,0). HP-GL says `PA;` first: a job
+ *  header would, and anything else that went before (a machine left in `PR`
+ *  by another program) must not turn this into a relative move. */
 export function buildMoveTo(format: OutputFormat, x: number, y: number, unit: 'mm' | 'in', feedMmMin = 3000): string {
   if (format === 'hpgl') {
     const per = unit === 'mm' ? 40 : 1016;
-    return `PU${Math.round(x * per)},${Math.round(y * per)};`;
+    return `PA;PU${Math.round(x * per)},${Math.round(y * per)};`;
   }
   const modal = unit === 'mm' ? 'G21' : 'G20';
   const digits = unit === 'mm' ? 2 : 3;

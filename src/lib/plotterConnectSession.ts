@@ -91,8 +91,10 @@ export async function connectCutter(opts: ConnectCutterOptions): Promise<Connect
   const run = ++attempt;
   // A rehearsal replaces a real link, it never hides behind one: a machine
   // that happens to be connected is let go first, so nothing asked of the
-  // virtual plotter can reach a blade.
-  if (opts.simulate && link.status === 'connected' && !link.simulated) await link.close().catch(() => {});
+  // virtual plotter can reach a blade. And the other way round: connecting a
+  // real port while the rehearsal is up ends the rehearsal — before, the
+  // link said "already open" and the real machine was never asked.
+  if (link.status === 'connected' && link.simulated !== !!opts.simulate) await link.close().catch(() => {});
   dispatch({
     type: 'connecting',
     port: opts.simulate ? '' : (opts.portPath ?? ''),

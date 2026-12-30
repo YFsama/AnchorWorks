@@ -489,8 +489,8 @@ describe('real generator output', () => {
     expect(sim.machinePosition.x).toBeCloseTo(35.4, 9);
     expect(sim.machinePosition.y).toBeCloseTo(5, 9);
     feed(sim, buildMoveTo('hpgl', 20, 30, 'mm'));
-    // buildJog leaves an HP-GL machine in PR mode, so the absolute-looking
-    // PU x,y of buildMoveTo is relative — what a real plotter would do too.
+    // buildJog hands back absolute mode (PA;) and buildMoveTo says PA; itself:
+    // X20 Y30 is 20 mm right and 30 mm up from the origin set just before.
     expect(sim.position).toMatchObject({ x: 20, y: 30 });
     expect(sim.machinePosition.x).toBeCloseTo(55.4, 9);
     expect(sim.machinePosition.y).toBeCloseTo(35, 9);

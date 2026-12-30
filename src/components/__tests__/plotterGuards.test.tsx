@@ -574,26 +574,26 @@ describe('PlotterDialog — Machine tab layout', () => {
       el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })); // keyboard-style click (detail 0)
     });
     press(card.querySelector('button[aria-label="Move up"]')!);
-    expect(lastSent()).toBe('PU;PR0,400;');
+    expect(lastSent()).toBe('PU;PR0,400;PA;');
     press(card.querySelector('button[aria-label="Move left"]')!);
-    expect(lastSent()).toBe('PU;PR-400,0;');
+    expect(lastSent()).toBe('PU;PR-400,0;PA;');
     press(card.querySelector('button[aria-label="Move down"]')!);
-    expect(lastSent()).toBe('PU;PR0,-400;');
+    expect(lastSent()).toBe('PU;PR0,-400;PA;');
     press(card.querySelector('button[aria-label="Move right"]')!);
-    expect(lastSent()).toBe('PU;PR400,0;');
+    expect(lastSent()).toBe('PU;PR400,0;PA;');
     click(button(card, '25mm'));
     press(card.querySelector('button[aria-label="Move up"]')!);
-    expect(lastSent()).toBe('PU;PR0,1000;'); // 25 mm × 40 plotter units
+    expect(lastSent()).toBe('PU;PR0,1000;PA;'); // 25 mm × 40 plotter units
     press(card.querySelector('button[aria-label="Set origin"]')!);
     expect(lastSent()).toBe('IP;');
     press(button(card, 'Home'));
-    expect(lastSent()).toBe('PU0,0;');
+    expect(lastSent()).toBe('PA;PU0,0;');
     press(button(card, 'Pen up'));
     expect(lastSent()).toBe('PU;');
     press(button(card, 'Blade tap'));
     expect(lastSent()).toBe('PD;PU;');
     press(button(card, 'Feed 50 mm'));
-    expect(lastSent()).toBe('PU;PR0,-2000;');
+    expect(lastSent()).toBe('PU;PR0,-2000;PA;');
     press(button(card, 'Eject'));
     expect(lastSent()).toBe('!PG;');
 
@@ -604,7 +604,7 @@ describe('PlotterDialog — Machine tab layout', () => {
     act(() => { setter.call(moveTo, '25,10'); moveTo.dispatchEvent(new Event('input', { bubbles: true })); });
     expect(button(card, 'Go').disabled).toBe(false);
     press(button(card, 'Go'));
-    expect(lastSent()).toBe('PU1000,400;');
+    expect(lastSent()).toBe('PA;PU1000,400;');
 
     // The footer's own Test cut is the same action as the card's (both present, both enabled).
     expect(footerButton(c, 'Test cut').disabled).toBe(false);
@@ -625,7 +625,7 @@ describe('PlotterDialog — Machine tab layout', () => {
       // Pointer press: the first move goes out immediately…
       pointer('pointerdown');
       expect(send).toHaveBeenCalledTimes(1);
-      expect(send.mock.calls[0][0]).toBe('PU;PR0,400;');
+      expect(send.mock.calls[0][0]).toBe('PU;PR0,400;PA;');
       // …nothing more during the hold delay, then one move per repeat tick.
       act(() => { vi.advanceTimersByTime(419); });
       expect(send).toHaveBeenCalledTimes(1);
@@ -634,7 +634,7 @@ describe('PlotterDialog — Machine tab layout', () => {
       expect(send).toHaveBeenCalledTimes(2);
       act(() => { vi.advanceTimersByTime(340); });
       expect(send).toHaveBeenCalledTimes(4);
-      for (const call of send.mock.calls) expect(call[0]).toBe('PU;PR0,400;');
+      for (const call of send.mock.calls) expect(call[0]).toBe('PU;PR0,400;PA;');
       // The click that ends a pointer press carries detail ≥ 1 (pointer count)
       // and is swallowed — no double move…
       act(() => { up.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })); });
@@ -642,7 +642,7 @@ describe('PlotterDialog — Machine tab layout', () => {
       // …whereas a keyboard click (Enter / Space, detail 0) is one plain move.
       act(() => { up.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 })); });
       expect(send).toHaveBeenCalledTimes(5);
-      expect(send.mock.calls[4][0]).toBe("PU;PR0,400;");
+      expect(send.mock.calls[4][0]).toBe("PU;PR0,400;PA;");
       // Release stops the rhythm for good.
       pointer('pointerup');
       act(() => { vi.advanceTimersByTime(1000); });
@@ -665,14 +665,14 @@ describe('PlotterDialog — Machine tab layout', () => {
     // Focus on the positioning card itself → plain arrows jog with the selected step.
     const card = c.querySelector<HTMLElement>('#plotter-jog-card')!;
     key(card, 'ArrowUp');
-    expect(send.mock.calls[send.mock.calls.length - 1][0]).toBe('PU;PR0,400;');
+    expect(send.mock.calls[send.mock.calls.length - 1][0]).toBe('PU;PR0,400;PA;');
     key(card, 'ArrowRight');
-    expect(send.mock.calls[send.mock.calls.length - 1][0]).toBe('PU;PR400,0;');
+    expect(send.mock.calls[send.mock.calls.length - 1][0]).toBe('PU;PR400,0;PA;');
 
     // Focus resting on a jog key (e.g. after clicking it) → arrows still jog.
     card.querySelector<HTMLButtonElement>('button[aria-label="Move up"]')!.focus();
     key(document.activeElement!, 'ArrowDown');
-    expect(send.mock.calls[send.mock.calls.length - 1][0]).toBe('PU;PR0,-400;');
+    expect(send.mock.calls[send.mock.calls.length - 1][0]).toBe('PU;PR0,-400;PA;');
 
     // Focus on a section tab → the arrow switches tabs (and never jogs).
     const before = send.mock.calls.length;

@@ -337,6 +337,19 @@ describe('connectCutter', () => {
     expect(JSON.parse(localStorage.getItem('vector.plotter.lastLink') ?? 'null')).toEqual({ port: 'COM7', baud: 9600 });
   });
 
+  it('connecting a real port ends a rehearsal that is up — the machine is asked, not "already open"', async () => {
+    const link = getSharedPlotterLink();
+    await connectCutter({ format: 'hpgl', baud: 115200, simulate: true, unit: 'mm' });
+    expect(plotterConnectSession.getSnapshot().phase).toBe('verified');
+    const open = silentPort(link);
+    const send = silentSend(link);
+    await connectCutter({ format: 'hpgl', baud: 9600, portPath: 'COM3' });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(plotterConnectSession.getSnapshot()).toMatchObject({ phase: 'open', port: 'COM3', baud: 9600, simulated: false });
+    open.mockRestore();
+    send.mockRestore();
+  });
+
   it('the line going down resets the session', async () => {
     await connectCutter({ format: 'hpgl', baud: 115200, simulate: true, unit: 'mm' });
     expect(plotterConnectSession.getSnapshot().phase).toBe('verified');

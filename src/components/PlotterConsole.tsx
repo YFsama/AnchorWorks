@@ -1055,7 +1055,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
   // operator saw the nudge move the head; amber while the port is merely open.
   const statusText = simulated ? rehearsal
     : conn.phase === 'verified' ? `${t('Connected')} — ${link.describe()}`
-      : conn.phase === 'open' ? `${t('Port open — not confirmed yet')} — ${link.describe()}`
+      : conn.phase === 'open' ? `${t('Port open — machine not confirmed yet')} — ${link.describe()}`
         : t(link.status === 'connecting' ? 'Connecting…' : link.status === 'error' ? 'Connection error' : 'Not connected');
   const statusColor = simulated || conn.phase === 'verified'
     ? 'bg-success'

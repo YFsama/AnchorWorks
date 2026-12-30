@@ -232,6 +232,28 @@ describe('PlotterDialog — the Cut tab', () => {
     expect(again.length).toBeGreaterThan(0);
     expect(first.endsWith(again)).toBe(true);
   });
+
+  it('"Cut again" respects "nothing to output": a colour muted since does not come back with the old job', async () => {
+    installSerial();
+    useEditor.setState({ cutPaths: [{ ...rectPath('r1'), color: '#ff0000' }] });
+    const c = mountDialog();
+    await clickAsync(c.querySelector('[data-testid="plotter-start-cut"]')!, 1400);
+    const sent = fakePort!.written.length;
+    expect(sent).toBeGreaterThan(0);
+
+    // Every colour muted since: Start cut is disabled and says why — Cut
+    // again must not sneak the old job (muted colour and all) past that.
+    click(c.querySelector('#plotter-tab-output')!);
+    const noColors = [...c.querySelectorAll('button[data-value="none"]')].find((b) => b.textContent?.trim() === 'No colors');
+    expect(noColors).toBeDefined();
+    click(noColors!);
+    click(c.querySelector('#plotter-tab-home')!);
+    expect((c.querySelector('[data-testid="plotter-start-cut"]') as HTMLButtonElement).disabled).toBe(true);
+    vi.mocked(toast.warn).mockClear();
+    await clickAsync(c.querySelector('[data-testid="plotter-home-again"]')!, 600);
+    expect(fakePort!.written.length).toBe(sent); // nothing new on the wire
+    expect(toast.warn).toHaveBeenCalledWith(expect.stringContaining('No active cut paths'), expect.anything());
+  });
 });
 
 function installSerial(): void {

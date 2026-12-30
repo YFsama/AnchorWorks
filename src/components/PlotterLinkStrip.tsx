@@ -141,15 +141,15 @@ export function PlotterLinkStrip({
           )}
         </span>
         <div className="flex-1" />
-        {/* Actions — one primary step per state. */}
+        {/* Actions — one primary step per state. Nothing here moves the head or the line while a job is on the wire. */}
         {simulated || conn.phase === 'verified' ? (
           <>
             {!simulated && (
-              <button type="button" className="btn py-1! px-2! text-xs! flex items-center gap-1" onClick={onOpenMachine} data-testid="plotter-strip-jog">
+              <button type="button" className="btn py-1! px-2! text-xs! flex items-center gap-1" onClick={onOpenMachine} disabled={busy} data-testid="plotter-strip-jog">
                 <Move size={12} aria-hidden="true" />{t('Jog & origin')}
               </button>
             )}
-            <button type="button" className="btn py-1! px-2! text-xs! flex items-center gap-1" onClick={onDisconnect} data-testid="plotter-disconnect">
+            <button type="button" className="btn py-1! px-2! text-xs! flex items-center gap-1" onClick={onDisconnect} disabled={busy} data-testid="plotter-disconnect">
               <Unplug size={12} aria-hidden="true" />{t('Disconnect')}
             </button>
           </>
@@ -215,7 +215,7 @@ export function PlotterLinkStrip({
           </>
         ) : null}
         {conn.phase === 'open' && conn.nudge !== 'sent' && (
-          <button type="button" className="btn py-1! px-2! text-xs! flex items-center gap-1" onClick={onDisconnect}>
+          <button type="button" className="btn py-1! px-2! text-xs! flex items-center gap-1" onClick={onDisconnect} disabled={busy}>
             <Unplug size={12} aria-hidden="true" />{t('Disconnect')}
           </button>
         )}
@@ -253,7 +253,7 @@ export function PlotterLinkStrip({
             <span className="text-muted">{t('Now')} {baud} · {t('try another — the head should nudge each time')}:</span>
             <span className="flex flex-wrap gap-1" role="group" aria-label={t('Baud rates to try')}>
               {rates.slice(0, 5).map(b => (
-                <button key={b} type="button" className="btn py-0.5! px-1.5! text-[11px]! tabular-nums" onClick={() => onTryBaud(b)} disabled={busy} data-testid={`plotter-try-baud-${b}`}>
+                <button key={b} type="button" className="btn py-0.5! px-1.5! text-[11px]! tabular-nums" onClick={() => onTryBaud(b)} disabled={busy || conn.phase === 'connecting'} data-testid={`plotter-try-baud-${b}`}>
                   {b}
                 </button>
               ))}

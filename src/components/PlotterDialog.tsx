@@ -30,7 +30,7 @@ import { useFocusRestore } from '../lib/hooks/useFocusRestore';
 import { CutPreview } from './CutPreview';
 import { PlotterConsole } from './PlotterConsole';
 import { AnnotatedCode, MachineSim } from './PlotterCodeViews';
-import { computeCanvasCutPreview, isCanvasPreviewWanted, paperHeightToMm, setCanvasPreviewWanted, toCanvasCutPreview } from '../lib/cutPreview';
+import { computeCanvasCutPreview, isCanvasPreviewWanted, paperHeightToMm, previewGeometry, setCanvasPreviewWanted, toCanvasCutPreview } from '../lib/cutPreview';
 import { DryRunUnsafeError, buildDryRun } from '../lib/plotterCalibration';
 import { PlotterCalibration } from './PlotterCalibration';
 import { PlotterJobProgress } from './PlotterStatusChip';
@@ -486,16 +486,19 @@ export function PlotterDialog() {
   const materialWidthMm = opts.materialWidthUnits && opts.materialWidthUnits > 0
     ? (opts.unit === 'mm' ? opts.materialWidthUnits : opts.materialWidthUnits * 25.4)
     : null;
+  // Copies as the generator lays them out: a row at `copyGapUnits`, in mm for the pictures.
+  const copies = Math.max(1, Math.round(opts.copies ?? 1));
+  const copyGapMm = (opts.copyGapUnits ?? 5) * (opts.unit === 'mm' ? 1 : 25.4);
   useEffect(() => {
     if (!showOnCanvas) return;
     setCanvasCutPreview(toCanvasCutPreview(
       computeCanvasCutPreview({ mutedColors, curveTolerance: opts.curveTolerance, drift: opts.drift }),
       {
         originBottomLeft: opts.originBottomLeft, paperHeightMm: canvasPaperHeightMm, mirror: opts.mirror,
-        placement: opts.placement ?? 'job', materialWidthMm,
+        placement: opts.placement ?? 'job', materialWidthMm, copies, copyGapMm,
       },
     ));
-  }, [open, showOnCanvas, setCanvasCutPreview, previewPaths, mutedColors, opts.curveTolerance, opts.drift, opts.originBottomLeft, canvasPaperHeightMm, materialWidthMm, opts.placement, opts.mirror]);
+  }, [open, showOnCanvas, setCanvasCutPreview, previewPaths, mutedColors, opts.curveTolerance, opts.drift, opts.originBottomLeft, canvasPaperHeightMm, materialWidthMm, opts.placement, opts.mirror, copies, copyGapMm]);
 
   // Live job estimate — the numbers a sign shop checks before feeding a
   // metre of vinyl. Built in mm-space from the cut paths (passes expanded),
@@ -1059,18 +1062,46 @@ export function PlotterDialog() {
     finally { setBusy(false); }
   };
 
+  /** The material check behind *Start cut* and *Send*: with the copies in
+   *  a row, how far the job reaches against a width the operator gave — the
+   *  same judgement the placement picture and the canvas make. Null when it
+   *  fits, or no width is known. */
+  const materialOverflow = (): string | null => {
+    if (materialWidthMm === null || previewPaths.length === 0) return null;
+    const geo = previewGeometry({
+      paths: previewPaths, originBottomLeft: opts.originBottomLeft, paperHeightMm: canvasPaperHeightMm, mirror: opts.mirror,
+      placement: opts.placement ?? 'job', materialWidthMm, copies, copyGapMm,
+    });
+    if (!geo.outside.some(Boolean)) return null;
+    const reach = String(Math.round(geo.rowEndMm));
+    const width = String(Math.round(materialWidthMm));
+    return copies > 1
+      ? t('With {n} copies in a row the job reaches {a} mm; the material is {b} mm wide — the last copies run off its edge.')
+          .replace('{n}', String(copies)).replace('{a}', reach).replace('{b}', width)
+      : t('The job reaches {a} mm; the material is {b} mm wide — it runs off the edge.').replace('{a}', reach).replace('{b}', width);
+  };
+
   /** Preflight gate shared by every job send (Send via USB, Start, the
    *  per-layer jobs): ERROR-level lint findings on the exact bytes about to
    *  ship are shown in the app's own confirm — before 0.21 a raw
    *  window.confirm carried the linter's wording — and declining opens the
-   *  annotated code so the finding can be seen in place. */
+   *  annotated code so the finding can be seen in place. A job that would
+   *  run off a known material width is asked about first. */
   const preflightGate = async (payload: string): Promise<boolean> => {
+    const overflow = materialOverflow();
+    if (overflow) {
+      const fits = await showConfirm({ title: t('Outside the material'), message: overflow, confirmLabel: t('Cut anyway'), danger: true });
+      if (!fits) {
+        setTab('home'); // the picture that flags it is on the Cutting tab
+        return false;
+      }
+    }
     const check = lintJob(format, payload, lintContext);
-    if (!check.issues.some(i => i.severity === 'error')) return true;
-    const first = check.issues.find(i => i.severity === 'error');
+    const errors = check.issues.filter(i => i.severity === 'error');
+    if (errors.length === 0) return true;
     const ok = await showConfirm({
       title: t('Check before cutting'),
-      message: `${first?.message ?? ''}`,
+      message: errors.map(e => `• ${e.message}`).join('\n'),
       confirmLabel: t('Cut anyway'),
       danger: true,
     });
@@ -1101,9 +1132,12 @@ export function PlotterDialog() {
   };
 
   /** Cut the last job again — same bytes, same settings: the one-click
-   *  re-cut for a spoiled sheet or a second copy. */
+   *  re-cut for a spoiled sheet or a second copy. The same "nothing to
+   *  output" rule as Start cut: muted colours may have emptied the design
+   *  since, and the old job would bring them back. */
   const cutAgain = async () => {
     if (!lastJob || busy) return;
+    if (outputBlocked) { toast.warn(outputBlockedReason, { title: t('Nothing to output') }); return; }
     setBusy(true);
     try {
       await streamJob(lastJob.payload, t('✅ Sent to plotter'));
@@ -2097,7 +2131,7 @@ export function PlotterDialog() {
   /** The troubleshoot panel's lever: the same port at another baud, then
    *  the nudge at once — the next answer has to be seen, not read. */
   const tryBaud = async (next: number) => {
-    if (busy) return; // never reopen the port under a running stream
+    if (busy || connectState.phase === 'connecting') return; // never reopen the port under a running stream, nor twice in a row
     setBaud(next);
     await reconnectAtBaud(next, {
       format, baud: next, flowControl: flow, unit: opts.unit, paperHeightMm: canvasPaperHeightMm,

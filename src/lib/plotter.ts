@@ -956,40 +956,55 @@ export function postProcess(
 }
 
 /**
- * A small calibration pattern — a 20mm square enclosing a 10mm triangle,
- * parked near the origin — so the operator can dial in blade force / offset
- * on a scrap before committing the real job. Every cutter UI has this
- * ("test cut"); it ignores the document entirely. Honours unit + origin so
- * it lands on the material the same way real output does.
+ * A small calibration pattern — a 20mm square enclosing a 10mm triangle —
+ * so the operator can dial in blade force / offset on a scrap before
+ * committing the real job. Every cutter UI has this ("test cut"); it
+ * ignores the document entirely.
+ *
+ * It is cut where a job would be: under job placement (the default) its
+ * corner sits on the origin — at the blade —, under page placement 10 mm in
+ * from the origin. (Before 0.21 it went 10 mm in from the far end of the
+ * page: with a 297 mm material, a 270 mm trip up the sheet for a 20 mm
+ * square.) And like every *Calibrate & test* pattern it never resets the
+ * machine (`IN;`, which on an HP-GL plotter throws away the origin set on
+ * the panel) and never feeds the sheet: it is the first thing an operator
+ * presses after setting the origin, and that origin has to survive it.
  */
 export function buildTestCut(format: 'gcode' | 'hpgl', opts: PlotterOptions): string {
   const scale = opts.unit === 'mm' ? 1 : 1 / 25.4; // pattern is authored in mm
-  const ox = 10 * scale, oy = 10 * scale; // 10mm in from origin
+  // Generator coordinates already count from the machine origin — up the
+  // page for a bottom-left origin, down it for a top-left one — so "10 mm in
+  // from the origin" is 10 mm on both axes, whatever the page height.
+  const ox = 10 * scale, oy = 10 * scale;
   const sq = 20 * scale, tri = 10 * scale;
-  const flip = (yUnits: number) => (opts.originBottomLeft ? opts.paperHeightUnits - yUnits : yUnits);
   const square: Array<[number, number]> = [
-    [ox, flip(oy)], [ox + sq, flip(oy)], [ox + sq, flip(oy + sq)], [ox, flip(oy + sq)], [ox, flip(oy)],
+    [ox, oy], [ox + sq, oy], [ox + sq, oy + sq], [ox, oy + sq], [ox, oy],
   ];
   const cx = ox + sq / 2;
   const triangle: Array<[number, number]> = [
-    [cx, flip(oy + (sq - tri) / 2)],
-    [cx + tri / 2, flip(oy + (sq + tri) / 2)],
-    [cx - tri / 2, flip(oy + (sq + tri) / 2)],
-    [cx, flip(oy + (sq - tri) / 2)],
+    [cx, oy + (sq - tri) / 2],
+    [cx + tri / 2, oy + (sq + tri) / 2],
+    [cx - tri / 2, oy + (sq + tri) / 2],
+    [cx, oy + (sq - tri) / 2],
   ];
-  const polylines = [{ points: square, closed: true }, { points: triangle, closed: true }];
-  return format === 'gcode' ? generateGCode(polylines, opts) : generateHPGL(polylines, opts);
+  const base: PlotterOptions = { ...opts, arms: undefined, copies: 1, ejectAfter: false, initialize: false };
+  // The job's own pipeline — overcut, blade offset and mirror as the real
+  // output applies them — minus what a 20 mm test never carries: copies, ARMS, the sheet feed, `IN;`.
+  const placed = placeJob(postProcess([{ points: square, closed: true }, { points: triangle, closed: true }], base), base.placement ?? 'job');
+  return format === 'gcode' ? generateGCode(placed, base) : generateHPGL(placed, base);
 }
 
 /**
  * Force test strip — `count` 10mm squares in a row, each cut at a
  * different blade pressure (startForce, +step each). The classic one-pass
  * calibration: run it on scrap, weed the squares left→right, and the
- * first one that lifts cleanly tells you the force to use. The job embeds
+ * first one that lifts cleanly tells the force to use. The job embeds
  * a FS statement before each square (works on Roland-dialect clones and
  * Graphtec) and restores the configured force at the end.
  *
  * G-code pen plotters have no force concept — they get the plain test cut.
+ * Placed and sent like the test cut (see buildTestCut): where the blade is,
+ * no `IN;`, no sheet feed.
  */
 export function buildForceTest(
   format: 'gcode' | 'hpgl',
@@ -1003,33 +1018,35 @@ export function buildForceTest(
   step = Math.max(1, Math.round(step));
   startForce = Math.max(1, Math.round(startForce));
 
-  const sq = 10; // mm
-  const pitch = sq + 4; // 4mm gap between squares
-  const ox = 10, oy = 10; // mm in from origin
-  const flip = (yMm: number) => (opts.originBottomLeft ? opts.paperHeightUnits - yMm : yMm);
+  const scale = opts.unit === 'mm' ? 1 : 1 / 25.4; // the strip is authored in mm
+  const sq = 10 * scale;
+  const pitch = sq + 4 * scale; // 4mm gap between squares
+  const ox = 10 * scale, oy = 10 * scale; // mm in from the origin, like the test cut
+  const base: PlotterOptions = { ...opts, arms: undefined, ejectAfter: false, initialize: false };
 
   const forceAt = (i: number) => startForce + step * i;
   const squares: Array<Array<[number, number]>> = [];
   for (let i = 0; i < count; i++) {
     const x0 = ox + i * pitch;
     squares.push([
-      [x0, flip(oy)], [x0 + sq, flip(oy)], [x0 + sq, flip(oy + sq)], [x0, flip(oy + sq)], [x0, flip(oy)],
+      [x0, oy], [x0 + sq, oy], [x0 + sq, oy + sq], [x0, oy + sq], [x0, oy],
     ]);
   }
+  const placed = placeJob(squares.map(points => ({ points, closed: true })), base.placement ?? 'job');
 
-  const { pageW, pageH, unitsPerInput } = pageFootprint(squares.map(points => ({ points, closed: true })), opts);
+  const { pageW, pageH, unitsPerInput } = pageFootprint(placed, base);
   const U = (v: number) => Math.round(v * unitsPerInput);
-  const parts: string[] = [...hpglDialectHeader(opts, pageW, pageH)];
+  const parts: string[] = [...hpglDialectHeader(base, pageW, pageH)];
   for (let i = 0; i < count; i++) {
+    const pts = placed[i].points;
     parts.push(`FS${forceAt(i)};`);
-    const pts = squares[i];
     parts.push(`PU${U(pts[0][0])},${U(pts[0][1])};`);
     parts.push(`PD${pts.slice(1).map(([x, y]) => `${U(x)},${U(y)}`).join(',')};`);
   }
   // Restore the operator's configured force so the next job isn't left at
   // the highest test pressure.
   if (opts.graphtecForce > 0) parts.push(`FS${Math.round(opts.graphtecForce)};`);
-  parts.push(...hpglDialectFooter(opts, pageW));
+  parts.push(...hpglDialectFooter(base, pageW));
   return parts.join('\n');
 }
 

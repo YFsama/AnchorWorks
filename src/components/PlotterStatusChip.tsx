@@ -399,7 +399,8 @@ export function PlotterStatusChip() {
             <span className="flex-1" />
             {canConnect && (
               connected ? (
-                <button type="button" className="btn py-0.5! px-1.5! text-[10px]! flex items-center gap-1" onClick={() => { void disconnect(); }} disabled={busy || sending}>
+                // Not while the machine is still cutting (jobActive): closing a CH340 / grbl line mid-job can reset the controller.
+                <button type="button" className="btn py-0.5! px-1.5! text-[10px]! flex items-center gap-1" onClick={() => { void disconnect(); }} disabled={busy || jobActive(job.phase)}>
                   <Unplug size={10} aria-hidden="true" />{t('Disconnect')}
                 </button>
               ) : (

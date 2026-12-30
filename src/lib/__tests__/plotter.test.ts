@@ -401,7 +401,8 @@ describe('buildForceTest', () => {
     expect(out.match(/PD[^;]+;/g)?.length).toBe(5);
     // restore the operator force after the strip
     expect(out.lastIndexOf('FS30;')).toBeGreaterThan(out.lastIndexOf('FS70;'));
-    expect(out).toMatch(/!PG;/);
+    // …and it never feeds the sheet: the origin the operator just set has to survive the test
+    expect(out).not.toMatch(/!PG;/);
   });
 
   it('respects start/step/count overrides', () => {
@@ -415,6 +416,57 @@ describe('buildForceTest', () => {
   it('falls back to the plain test cut for gcode (pen plotters have no force)', async () => {
     const { buildTestCut } = await import('../plotter');
     expect(buildForceTest('gcode', defaultPlotterOptions)).toBe(buildTestCut('gcode', defaultPlotterOptions));
+  });
+});
+
+describe('test cut and force test — where the blade is, no IN;, no sheet feed', () => {
+  // Everything switched on that a test must NOT inherit: the machine reset, the eject, copies.
+  const roland = {
+    ...defaultPlotterOptions, dialect: 'roland-camm' as const, paperHeightUnits: 297,
+    initialize: true, ejectAfter: true, copies: 4, overcutMm: 0, bladeOffsetMm: 0,
+  };
+  /** Every X and Y the blade is down at, in plotter units (40 per mm) — the cuts, not the park after them. */
+  const axes = (code: string) => {
+    const nums = Array.from(code.matchAll(/PD([\d.,-]+);/g)).flatMap(m => m[1].split(',').map(Number));
+    return { xs: nums.filter((_, i) => i % 2 === 0), ys: nums.filter((_, i) => i % 2 === 1) };
+  };
+  const span = (values: number[]) => [Math.min(...values), Math.max(...values)];
+
+  it('job placement (the default): the square starts at the origin, 20 mm on a side', async () => {
+    const { buildTestCut } = await import('../plotter');
+    const code = buildTestCut('hpgl', roland);
+    const { xs, ys } = axes(code);
+    expect(span(xs)).toEqual([0, 800]);
+    expect(span(ys)).toEqual([0, 800]);
+    expect(code.match(/PD[^;]+;/g)?.length).toBe(2); // square + triangle, once each — no copies
+    expect(code).not.toMatch(/\bIN;/);
+    expect(code).not.toMatch(/!PG;/);
+    expect(code).toMatch(/\nPA;/); // absolute mode is still established
+  });
+
+  it('page placement: 10 mm in from the origin — no longer 270 mm up a 297 mm sheet', async () => {
+    const { buildTestCut } = await import('../plotter');
+    const { xs, ys } = axes(buildTestCut('hpgl', { ...roland, placement: 'page' }));
+    expect(span(xs)).toEqual([400, 1200]);
+    expect(span(ys)).toEqual([400, 1200]);
+  });
+
+  it('a top-left origin and inches cut the same square', async () => {
+    const { buildTestCut } = await import('../plotter');
+    expect(span(axes(buildTestCut('hpgl', { ...roland, originBottomLeft: false })).ys)).toEqual([0, 800]);
+    expect(span(axes(buildTestCut('hpgl', { ...roland, unit: 'in', paperHeightUnits: 297 / 25.4 })).xs)).toEqual([0, 800]);
+  });
+
+  it('the force test strip follows the same rules — and is 10 mm squares in inches too', () => {
+    const code = buildForceTest('hpgl', roland, 30, 10, 2);
+    const { xs, ys } = axes(code);
+    expect(span(ys)).toEqual([0, 400]);
+    expect(span(xs)).toEqual([0, 960]); // 10 mm square, 4 mm gap, 10 mm square
+    expect(code).not.toMatch(/\bIN;/);
+    expect(code).not.toMatch(/!PG;/);
+    // Before, the strip was authored in mm but scaled as inches: 254 mm squares.
+    const inches = axes(buildForceTest('hpgl', { ...roland, unit: 'in', paperHeightUnits: 297 / 25.4 }, 30, 10, 2));
+    expect(span(inches.xs)).toEqual([0, 960]);
   });
 });
 
