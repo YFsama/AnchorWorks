@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-30
+
 ### Added — a cutter that is honest about being connected, and a main line that starts where the blade is
 - **The Cutting tab** — the Send to Plotter dialog now opens on the main line
   instead of a page of settings: the placement picture, a material, speed and
