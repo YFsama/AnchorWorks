@@ -4,6 +4,100 @@ All notable changes to Anchorworks are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added — a cutter that is honest about being connected, and a main line that starts where the blade is
+- **The Cutting tab** — the Send to Plotter dialog now opens on the main line
+  instead of a page of settings: the placement picture, a material, speed and
+  blade force, the start point, copies, material size, *Test cut*, *Save File*
+  and a large *Start cut*. The former four pages are one tab to the right and
+  unchanged in substance — *Job & output* (the old Output page), *Cut
+  settings*, *Calibrate & test*, *Machine & debug* (the old Machine page).
+- **The machine bar** — on every tab, in three states that tell the truth:
+  * not connected (grey): *Connect cutter* opens the port by itself;
+  * **port open — machine not confirmed yet** (amber): the port is ours, the
+    machine has not proved it is listening. Nothing is blocked — a job may be
+    sent — and *Nudge the head* offers the one test that always works on a
+    Chinese clone: a 3 mm pen-up move out and back (`PU;PR120,0;PR-120,0;PA;`
+    / two cancelling grbl jogs). *Yes, it moved* turns the bar green;
+  * connected (green) only once the machine answered the working-area query
+    or the operator saw the head move — never merely because the OS opened
+    the port. Before 0.21 the bar went green on the port alone, which on a
+    clone at the wrong baud was a lie.
+- **One-click connect** (`plotterConnect.ts` / `plotterConnectSession.ts`):
+  the port is picked by trust — the one that worked last time, else a port
+  behind a cutter-typical USB-serial chip (CH340 family), else the only USB
+  port, else the only port; a CH340 nobody has named a machine for is set up
+  as the Roland-compatible clone profile (said in a toast, one click to
+  change). HP-GL cutters open at **9600 baud** and grbl at 115200 — the old
+  dialog defaulted every machine to 115200, so a clone was spoken to at the
+  wrong rate from the start (a saved 115200 on an HP-GL setup is read as the
+  old default, a rate the operator picked is never second-guessed). Connect
+  is quiet: one `OH;` / `$130` question, no `IN;FS;VS;` — `IN;` can throw
+  away the origin set on the panel. The profile's reset stays as a manual
+  *Reset machine* button.
+- **Troubleshoot panel** in the bar, in plain steps with live facts: is the
+  driver's port there → does it open (and who holds it) → the baud rate
+  (try another: the same port reopens and nudges at once) → power, ONLINE
+  light, HP-GL mode on the panel. A dismissed port chooser is not an error on
+  the bar; an open failure is said in words, never the raw DOMException
+  (`readableOpenFailure`).
+- **Auto-connect** (on by default): opening the dialog reconnects to the last
+  machine — on the desktop, and on the web only for a port the browser is
+  already authorized for (no chooser unasked). A switch on the bar turns it
+  off. *Start cut* and *Test cut* connect by themselves when nothing is
+  linked.
+- **Job placement** — *Start point*: **job at the blade** (the default: the
+  job's corner nearest the origin is translated onto the machine origin, so
+  the cut starts wherever the head is, whatever the art's page position) or
+  *job at its page position* (the former behaviour). The placement picture
+  draws the material from the machine's side — start point ⊕, the job as the
+  blade travels it, copies in a row — from the generator's own mapping, and
+  says what to do: park the blade, press Origin / Set on the panel, start.
+- **Copies and gap** (`replicateJob`): the job repeated along the material in
+  one output; **material width and length**: the length follows the document
+  height until the operator types their own (before: a fixed 210 mm page for
+  the Y flip), a known width flags a job that would run off the material in
+  the picture, on the canvas and before it is sent.
+- **Show on canvas outlives the dialog**: the overlay (cut lines, start point
+  at the job's corner, the material with its far edge) stays on the main
+  canvas after the dialog closes — the modal covers the canvas while open —
+  and a badge on the canvas says what it is and hides it.
+- **While it cuts**: *Cut again* re-sends the last job (footer and status
+  chip); for a machine that reports nothing the job card counts down the
+  estimated cut time and takes *It finished* as the finish; *Stop* says what
+  it can and cannot do ("the machine may still finish what is already in its
+  buffer — press Pause / Stop on the panel to halt it at once"). The preflight
+  confirm on lint errors is the app's own dialog (*Check before cutting* /
+  *Cut anyway*), no longer `window.confirm`.
+- *"Nothing to cut yet" is no dead end*: the empty state offers *Generate a
+  cut outline…*, which opens the Cut Contour dialog in the plotter's place.
+  *Test cut* needs no artwork.
+- **Chinese terminology, one word per thing**: 刻字机 for the cutter (never
+  绘图仪 / 刻绘机 / 切割机; pen plotters keep 笔式绘图仪), 刀偏 for blade
+  offset (never 刀尖偏摆), 刀压 for blade force (never 压力), 机器指令类型 for
+  dialect (never 方言) — guarded by a test over every cutter surface; 110 new
+  zh entries for the Cutting tab, machine bar and job card, 15 dead keys
+  removed.
+
+### Changed
+- The dialog is 880 px wide; the status-bar chip follows the same three-state
+  session as the dialog (green only when verified) and connects through the
+  same path.
+- The console's machine identification also runs for a link that was already
+  up when the *Machine & debug* tab is opened.
+- *Machine & debug* › Page & geometry carries *Material length* (manual, or
+  *Use document size*), *Material width*, and the switch *Reset the machine
+  before each job (IN;)* (the generator's `initialize` option, which had no
+  UI): off, an origin set from the app's *Set origin* is kept.
+
+### Fixed
+- The nudge and every jog leave the plotter in absolute mode (`PA;` after the
+  relative move), so a "move to coordinates" typed right after a nudge no
+  longer travels relatively.
+- The canvas overlay's material band starts at the origin's X line (the job's
+  corner under job placement), not at document x = 0.
+
 ## [0.20.0] — 2026-11-27
 
 ### Added — connecting, setting up and debugging a plotter

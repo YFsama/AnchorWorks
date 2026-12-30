@@ -1393,9 +1393,12 @@ function buildTopics(t: (k: string) => string): Topic[] {
         <>
           <P>
             <strong>Web Serial</strong> lets the browser talk directly to USB-connected
-            plotters and cutters. Generate your G-code / HP-GL, then click
-            <em> Send via USB </em>— the browser prompts you to pick a serial device,
-            and Anchorworks streams the commands.
+            plotters and cutters. Press <em>Start cut</em> on the Cutting tab (or{' '}
+            <em>Send via USB</em> on the Job &amp; output tab) — the browser prompts
+            you to pick a serial device the first time, and Anchorworks streams the
+            commands. <em>Connect cutter</em> in the machine bar opens the port on
+            its own; the permission is remembered, and the next session
+            reconnects to the same port without asking.
           </P>
           <H>Browser support</H>
           <P>
@@ -1420,7 +1423,8 @@ function buildTopics(t: (k: string) => string): Topic[] {
       body: () => (
         <>
           <P>
-            The Plotter dialog's full option set:
+            The Plotter dialog's full option set (the Cutting tab carries the
+            everyday few; the rest live on Cut settings and Machine &amp; debug):
           </P>
           <UL>
             <li><strong>Format</strong> — G-code or HP-GL</li>
@@ -1428,9 +1432,12 @@ function buildTopics(t: (k: string) => string): Topic[] {
             <li><strong>Feed rate</strong> — drawing speed</li>
             <li><strong>Travel rate</strong> — speed between strokes</li>
             <li><strong>Pen down Z</strong> / <strong>Pen up Z</strong> — engagement heights (G-code only)</li>
-            <li><strong>Paper height</strong> — used when flipping Y for bottom-left origin</li>
+            <li><strong>Start point</strong> — job at the blade (the default: the job's corner nearest the origin is the machine origin) or at its page position</li>
+            <li><strong>Material length / width</strong> — the length follows the document height until you type your own; a known width flags a job that runs off the material</li>
+            <li><strong>Copies / Gap</strong> — the job repeated in a row along the material</li>
             <li><strong>Curve tolerance (px)</strong> — bezier-to-segment flatten tolerance</li>
             <li><strong>Origin at bottom-left</strong> — CNC convention; default true</li>
+            <li><strong>Reset the machine before each job (IN;)</strong> — Machine &amp; debug; off keeps an origin set from the app</li>
           </UL>
           <P>
             Sensible defaults are filled in for most pen plotters. The settings are
@@ -2443,31 +2450,84 @@ function buildTopics(t: (k: string) => string): Topic[] {
       body: () => (
         <>
           <P>
-            Open <strong>Send to Plotter</strong> and switch to the{' '}
-            <strong>Machine</strong> tab. The <strong>Connection</strong> card
-            looks for a cutter by itself — the serial ports you already
-            authorized in the browser, or the machine's serial ports in the
-            desktop app. Pick a port and press <strong>Connect</strong>: the
-            machine is then identified without asking, and its model and page
-            size appear in the card. When the scan recognises a cutter, a{' '}
-            <strong>Connect</strong> button appears beside the result — pressing
-            it applies the detected profile, language and baud rate and
-            connects. When a brand profile matches, an{' '}
-            <strong>Apply profile</strong> button loads its dialect, baud rate
-            and force defaults.
+            Open <strong>Send to Plotter</strong>. It lands on the{' '}
+            <strong>Cutting</strong> tab — the main line: the machine bar on
+            top, the placement picture, the few settings an ordinary job
+            needs, and <strong>Start cut</strong>.
           </P>
+          <H>Connect — and know that it worked</H>
+          <P>
+            The machine bar sits on every tab and tells the truth in three
+            states. Grey <strong>Not connected</strong>: press{' '}
+            <strong>Connect cutter</strong>. The app opens the port by itself —
+            the one that worked last time, else the one behind a cutter USB
+            adapter (CH340), else the only USB port — at 9600 baud for an
+            HP-GL cutter (115200 for grbl). Nothing that could change the
+            machine is sent on connect.
+          </P>
+          <P>
+            Amber <strong>Port open — machine not confirmed yet</strong> is the
+            honest state of most Chinese cutters: the port is ours, but they
+            never answer a query. Press <strong>Nudge the head</strong>: the
+            carriage moves 3 mm right and back, blade up.{' '}
+            <strong>Yes, it moved</strong> turns the bar green — connected.{' '}
+            <strong>No</strong> opens the troubleshoot steps: port, open, baud
+            rate (try another — the head should nudge each time), power and
+            ONLINE light. Green means the machine answered, or you saw it
+            move — never merely “the port opened”.
+          </P>
+          <P>
+            <strong>Auto-connect</strong> (on by default) reconnects to the
+            last machine whenever the dialog opens; <strong>Start cut</strong>{' '}
+            connects by itself too when nothing is linked.
+          </P>
+          <H>Where it will cut</H>
+          <P>
+            The placement picture shows the material from the machine's side:
+            the start point ⊕, the job as the blade travels it, copies in a
+            row. By default the job is <strong>at the blade</strong>: its
+            corner nearest the origin starts exactly at the machine origin,
+            wherever the art sat on the page. Park the blade where you want
+            that corner, press <strong>Origin / Set</strong> on the machine's
+            panel, then <strong>Start cut</strong>. Choose{' '}
+            <strong>Job at its page position</strong> for print-and-cut and
+            page-true work. <strong>Mirror (HTV)</strong> flips the job for
+            heat-transfer vinyl; <strong>Copies</strong> and <strong>Gap</strong>{' '}
+            repeat it along the material; a known <strong>Material width</strong>{' '}
+            flags a job that would run off the roll before anything is sent.
+          </P>
+          <P>
+            <strong>Show on canvas</strong> draws the cut lines, the start
+            point and the material on the main canvas, and stays on after the
+            dialog closes — close it to see the overlay behind the design; the
+            badge on the canvas takes it off again.
+          </P>
+          <H>Speed, force, material</H>
+          <P>
+            Pick a material to load its settings, or set <strong>Speed</strong>{' '}
+            and <strong>Blade force</strong> directly (0 leaves it to the
+            machine panel). <strong>Test cut</strong> cuts a small pattern on
+            scrap to check the pressure before the real job;{' '}
+            <strong>Move head / set origin</strong> opens the positioning card.
+          </P>
+          <H>While it cuts</H>
+          <UL>
+            <li>The job card shows the transfer, then the machine phase. <strong>Pause</strong> holds the stream between chunks; <strong>Stop</strong> aborts it and raises the blade. Whatever the machine already took into its buffer it may still cut — the panel's Pause / Stop is the instant halt.</li>
+            <li>A machine that reports nothing counts down the estimated cut time; when the head stops, press <strong>It finished</strong>.</li>
+            <li><strong>Cut again</strong> re-sends the last job — same design, same settings — for a spoiled sheet or one more copy.</li>
+          </UL>
           <H>No machine at hand — rehearse</H>
           <P>
             <strong>Virtual plotter (rehearsal mode)</strong> is the first entry
-            of the port list. It answers like a cutter — position read-out,
-            page size, travel limits — and nothing sent to it leaves the app.
-            Use it to learn the cards and to try every test pattern with the
-            blade up.
+            of the port list on the <strong>Machine &amp; debug</strong> tab. It
+            answers like a cutter — position read-out, page size, travel
+            limits — and nothing sent to it leaves the app. Use it to learn the
+            cards and to try every test pattern with the blade up.
           </P>
           <H>Position &amp; test</H>
           <UL>
             <li><strong>Jog</strong> — the pad (hold a button to repeat), the arrow keys (10 mm, <Kbd>Shift</Kbd>+arrow 1 mm), or type X / Y and press Go.</li>
-            <li><strong>Set origin</strong> — the current position becomes 0, 0 for the job.</li>
+            <li><strong>Set origin</strong> — the current position becomes 0, 0 for the job (kept only while <em>Reset the machine before each job</em> is off).</li>
             <li><strong>Pen up / Blade tap / Feed / Eject</strong> — one-click machine actions. <strong>Test cut</strong>, <strong>Force test</strong> (five squares at rising blade pressure — weed them and the first clean lift is the force to use) and <strong>Corner tour</strong> (pen-up visits of a 100 × 100 mm rectangle) send their pattern.</li>
           </UL>
           <H>Calibrate &amp; test</H>
@@ -2485,10 +2545,10 @@ function buildTopics(t: (k: string) => string): Topic[] {
           </UL>
           <P>
             Patterns are anchored to the page (the distance square sits 10 mm in
-            from its top-left corner) and to the current origin, so set{' '}
-            <strong>Paper height</strong> before relying on their placement.{' '}
-            <strong>Show on canvas</strong> (Output tab) draws the job over the
-            artwork with its origin, start points and distance from the corner.
+            from its top-left corner) and to the current origin, so set the{' '}
+            <strong>Material length</strong> before relying on their placement.{' '}
+            <strong>Show on canvas</strong> (Cutting tab) draws the job over the
+            artwork with its start point and material.
           </P>
         </>
       ),
