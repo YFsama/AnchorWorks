@@ -21,7 +21,7 @@
  */
 
 import { useSyncExternalStore } from 'react';
-import { getSharedPlotterLink, toLinkOpenError, type FlowControl, type LinkEvent, type LinkOpenError } from './plotterLink';
+import { getSharedPlotterLink, LinkOpenError, toLinkOpenError, type FlowControl, type LinkEvent } from './plotterLink';
 import { readableOpenFailure } from './plotterGate';
 import { buildNudge, classifyReply, connectReducer, initialConnectState, type ConnectAction, type ConnectState } from './plotterConnect';
 import { isTauri } from './runtime';
@@ -29,6 +29,15 @@ import { WEB_PORT, saveLastLink } from './plotterScan';
 
 /** How long the working-area probe waits for an answer. */
 export const CONNECT_PROBE_MS = 1000;
+
+/** How long the desktop shell waits for a port to open. The browser's chooser
+ *  may stay up as long as the operator likes, so there the wait is unbounded. */
+export const CONNECT_OPEN_TIMEOUT_MS = 10_000;
+
+/** What the bar says when it did: an adapter driver that sits on the open for
+ *  good (a CH340 after sleep, a handle another program never gave back). */
+export const OPEN_TIMEOUT_MESSAGE =
+  'The port did not open in time — the USB adapter’s driver is not answering. Unplug the cutter, plug it back in and try again.';
 
 let state: ConnectState = initialConnectState;
 const listeners = new Set<() => void>();
@@ -90,13 +99,32 @@ export async function connectCutter(opts: ConnectCutterOptions): Promise<Connect
     baud: opts.baud,
     auto: !!opts.auto,
   });
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   try {
-    await link.open({
+    const opening = link.open({
       portPath: opts.simulate ? undefined : (opts.portPath || undefined),
       baud: opts.baud,
       flowControl: opts.flowControl,
       ...(opts.simulate ? { simulate: true, format: opts.format, unit: opts.unit, paperHeightMm: opts.paperHeightMm } : {}),
     });
+    let timedOut = false;
+    if (opts.simulate || !isTauri()) {
+      await opening;
+    } else {
+      // In the desktop shell the wait for the port has a limit: the bar must
+      // not say "Connecting…" for good, and a link left half-open must not be
+      // mistaken for an open one by the next attempt.
+      timedOut = await Promise.race([
+        opening.then(() => false),
+        new Promise<true>((resolve) => { watchdog = setTimeout(() => resolve(true), CONNECT_OPEN_TIMEOUT_MS); }),
+      ]);
+    }
+    if (timedOut) {
+      attempt += 1; // this attempt is over, whatever the driver does later
+      await link.close().catch(() => {});
+      dispatch({ type: 'failed', detail: OPEN_TIMEOUT_MESSAGE });
+      return { ok: false, error: new LinkOpenError('open-failed', OPEN_TIMEOUT_MESSAGE), state };
+    }
   } catch (e) {
     const error = toLinkOpenError(e, isTauri() ? 'native' : 'web');
     if (run === attempt) {
@@ -109,6 +137,8 @@ export async function connectCutter(opts: ConnectCutterOptions): Promise<Connect
         : { type: 'failed', detail: readableOpenFailure(error.message) });
     }
     return { ok: false, error, state };
+  } finally {
+    clearTimeout(watchdog);
   }
   if (run !== attempt) return { ok: true, error: null, state };
   const port = link.simulated ? '' : portOf(link.detail);
@@ -143,7 +173,9 @@ export const confirmNudge = (moved: boolean): void => dispatch({ type: moved ? '
 export async function disconnectCutter(): Promise<void> {
   attempt += 1; // whatever probe was in flight no longer speaks for us
   await getSharedPlotterLink().close().catch(() => {});
-  dispatch({ type: 'closed' });
+  // Backing out of an attempt under way spends its number, so it will never
+  // report: settle it here, or "Connecting…" would be the last thing said.
+  dispatch(state.phase === 'connecting' ? { type: 'aborted' } : { type: 'closed' });
 }
 
 /** Try another baud on the same port, then nudge at once — silence at one

@@ -4333,6 +4333,7 @@ export const zhDict: Record<string, string> = {
   "Reconnect to the last machine whenever this dialog opens.": "每次打开此对话框时自动连接上次的机器。",
   "Virtual plotter — nothing is sent to a real device.": "虚拟刻字机——不会向真实设备发送任何内容。",
   "Port open — machine not confirmed yet": "端口已打开——机器尚未确认",
+  "The port did not open in time — the USB adapter’s driver is not answering. Unplug the cutter, plug it back in and try again.": "端口没有及时打开——USB 转接线的驱动没有响应。拔下刻字机重新插上，然后重试。",
   "The machine answered, but unreadably — the baud rate is probably wrong.": "机器有应答，但读不懂——多半是波特率不对。",
   "The machine says nothing back (normal for Chinese cutters) — check by motion:": "机器没有回话（国产刻字机通常如此）——用动作确认：",
   "Looking for the cutter…": "正在寻找刻字机…",

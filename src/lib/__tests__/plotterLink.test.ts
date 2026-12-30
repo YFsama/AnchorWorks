@@ -167,6 +167,40 @@ describe('PlotterLink (web serial fake)', () => {
     expect(fake.close).toHaveBeenCalled();
   });
 
+  it('closed while the port is still opening: the late handle is given straight back, nothing stays half-open', async () => {
+    let opened!: () => void;
+    fake.open.mockImplementation(() => new Promise<void>((resolve) => { opened = resolve; }));
+    const opening = link.open({ baud: 9600, flowControl: 'hardware' }).catch((e: unknown) => e);
+    expect(link.status).toBe('connecting');
+    await vi.waitFor(() => { expect(fake.open).toHaveBeenCalled(); }); // the open is under way
+    await link.close();
+    expect(link.status).toBe('idle');
+    opened(); // the browser finishes the open after all
+    expect(await opening).toMatchObject({ code: 'cancelled' });
+    expect(fake.close).toHaveBeenCalledTimes(1);
+    expect(link.status).toBe('idle');
+  });
+
+  it('a stale open failure never clobbers a newer attempt', async () => {
+    const slow = makeFakePort();
+    let fail!: (e: unknown) => void;
+    slow.open.mockImplementation(() => new Promise<void>((_, reject) => { fail = reject; }));
+    installSerial(slow);
+    const first = link.open({ baud: 9600 }).catch((e: unknown) => e);
+    await link.close();
+    const quick = makeFakePort();
+    installSerial(quick);
+    await link.open({ baud: 19200, flowControl: 'hardware' });
+    expect(link.status).toBe('connected');
+    fail(new Error('Access denied')); // the old line gives up — long after it was replaced
+    expect(await first).toMatchObject({ code: 'open-failed' });
+    expect(link.status).toBe('connected');
+    expect(link.describe()).toContain('19200');
+    await link.send('AB'); // and it still writes, to the new port only
+    expect(quick.written).toEqual([65, 66]);
+    expect(slow.written).toEqual([]);
+  });
+
   it('tracks lifetime tx/rx byte counters', async () => {
     await link.open({ baud: 9600, flowControl: 'hardware' });
     fake.enqueueRx(new TextEncoder().encode('ok\r\n'));

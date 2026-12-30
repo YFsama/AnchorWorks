@@ -435,6 +435,8 @@ export class PlotterLink {
     this.rxSinceOpen = 0;
     // A new line: queries queued for the old one are not asked of this one.
     this.session += 1;
+    // close() counts too: a handle that arrives after it belongs to nobody.
+    const line = this.session;
     try {
       if (opts.simulate) {
         // Rehearsal mode: same status events, pacing, pause gate and rx path
@@ -466,9 +468,15 @@ export class PlotterLink {
           else throw new LinkOpenError('pick-port', `Multiple serial ports detected (${ports.map(p => p.path).join(', ')}). Pick one first.`);
         }
         try {
-          this.nativeId = await callNative<number>('serial_open', {
+          const id = await callNative<number>('serial_open', {
             path, baud: opts.baud, flow: this.flowControl,
           }, async () => { throw new Error('serial_open is only available in the desktop app.'); });
+          if (line !== this.session) {
+            // Closed while the driver was still opening: give the handle straight back.
+            void callNative('serial_close', { id }, async () => undefined).catch(() => {});
+            throw new LinkOpenError('cancelled', 'The port was closed while opening.');
+          }
+          this.nativeId = id;
         } catch (e) {
           throw toLinkOpenError(e, 'native');
         }
@@ -506,22 +514,33 @@ export class PlotterLink {
           flowControl: flowArg,
           bufferSize: 4096,
         });
+        if (line !== this.session) {
+          // Closed while opening (the operator backed out): the port is nobody's now.
+          try { await port.close(); } catch { /* already closed */ }
+          throw new LinkOpenError('cancelled', 'The port was closed while opening.');
+        }
         this.webPort = port;
         this.webWriter = port.writable.getWriter();
       } catch (e) {
-        this.webPort = null;
-        this.webWriter = null;
+        // Only our own line's fields: a newer open() may have finished since.
+        if (line === this.session) {
+          this.webPort = null;
+          this.webWriter = null;
+        }
         throw toLinkOpenError(e, 'web');
       }
       this.startWebReadLoop();
       this.setStatus('connected', `web @ ${opts.baud}`);
     } catch (e) {
+      const err = toLinkOpenError(e, isTauri() ? 'native' : 'web');
+      // A line close() replaced meanwhile is not ours to reset or report: it
+      // said "idle" itself, and a newer open() may already be under way.
+      if (line !== this.session) throw err;
       this.nativeId = undefined;
       this.webPort = null;
       this.webWriter = null;
       this.sim = null;
       this.stopPump();
-      const err = toLinkOpenError(e, isTauri() ? 'native' : 'web');
       // A dismissed chooser is the operator changing their mind, not a fault
       // — drop back to idle so the status pill reads "Not connected" instead
       // of "Connection error".

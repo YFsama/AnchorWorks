@@ -176,6 +176,11 @@ export function PlotterLinkStrip({
               </>
             )}
           </>
+        ) : conn.phase === 'connecting' ? (
+          // The way out of a port that is slow to open (a driver that sits on it); in the browser the chooser covers the page while it is up.
+          <button type="button" className="btn py-1! px-2! text-xs!" onClick={onDisconnect} data-testid="plotter-connect-cancel">
+            {t('Cancel')}
+          </button>
         ) : conn.phase === 'error' ? (
           <>
             <button type="button" className="btn-primary py-1! px-2! text-xs! flex items-center gap-1" onClick={onConnect}>

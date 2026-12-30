@@ -24,11 +24,13 @@ import {
   type ConnectState,
 } from '../plotterConnect';
 import {
+  CONNECT_OPEN_TIMEOUT_MS,
   CONNECT_PROBE_MS,
   connectCutter,
   confirmNudge,
   disconnectCutter,
   nudgeCutter,
+  OPEN_TIMEOUT_MESSAGE,
   plotterConnectSession,
   reconnectAtBaud,
   resetConnectSession,
@@ -340,6 +342,68 @@ describe('connectCutter', () => {
     expect(plotterConnectSession.getSnapshot().phase).toBe('verified');
     await disconnectCutter();
     expect(plotterConnectSession.getSnapshot().phase).toBe('idle');
+  });
+
+  it('backing out while connecting settles the bar — it never says "Connecting…" for good', async () => {
+    const link = getSharedPlotterLink();
+    let release!: () => void;
+    const open = vi.spyOn(link, 'open').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    const pending = connectCutter({ format: 'hpgl', baud: 9600, portPath: 'COM3' });
+    expect(plotterConnectSession.getSnapshot().phase).toBe('connecting');
+    await disconnectCutter();
+    expect(plotterConnectSession.getSnapshot().phase).toBe('idle');
+    release(); // the port comes up after all — a spent attempt reports nothing
+    const out = await pending;
+    expect(out.ok).toBe(true);
+    expect(plotterConnectSession.getSnapshot().phase).toBe('idle');
+    open.mockRestore();
+  });
+
+  it('a port that never finishes opening (a driver sitting on it) ends in an honest error with a way back', async () => {
+    vi.useFakeTimers();
+    try {
+      const link = getSharedPlotterLink();
+      let release!: () => void;
+      const open = vi.spyOn(link, 'open').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+      const close = vi.spyOn(link, 'close');
+      const pending = connectCutter({ format: 'hpgl', baud: 9600, portPath: 'COM3' });
+      await vi.advanceTimersByTimeAsync(CONNECT_OPEN_TIMEOUT_MS - 500);
+      expect(plotterConnectSession.getSnapshot().phase).toBe('connecting'); // still inside the wait
+      await vi.advanceTimersByTimeAsync(1000);
+      const out = await pending;
+      expect(out.ok).toBe(false);
+      expect(out.error?.code).toBe('open-failed');
+      expect(out.state).toMatchObject({ phase: 'error', port: 'COM3', detail: OPEN_TIMEOUT_MESSAGE });
+      // A link left half-open is not there for the next attempt to mistake for an open one.
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(link.status).toBe('idle');
+      release();
+      await Promise.resolve();
+      expect(plotterConnectSession.getSnapshot().phase).toBe('error'); // the late port is nobody's
+      open.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('in the browser the wait for the port is not timed — the chooser may stay up as long as the operator likes', async () => {
+    nativeShell = false;
+    vi.useFakeTimers();
+    try {
+      const link = getSharedPlotterLink();
+      let release!: () => void;
+      const open = vi.spyOn(link, 'open').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+      const pending = connectCutter({ format: 'hpgl', baud: 9600 });
+      await vi.advanceTimersByTimeAsync(CONNECT_OPEN_TIMEOUT_MS * 3);
+      expect(plotterConnectSession.getSnapshot().phase).toBe('connecting');
+      await disconnectCutter();
+      release();
+      expect((await pending).ok).toBe(true);
+      expect(plotterConnectSession.getSnapshot().phase).toBe('idle');
+      open.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('toLinkOpenError classifies a dismissed chooser as a cancellation, not a fault', () => {
