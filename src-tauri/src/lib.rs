@@ -24,6 +24,7 @@ use tauri_plugin_dialog::DialogExt;
 
 mod serial;
 mod epsonprint;
+mod printers;
 
 /// Authoritative platform info — what runtime.ts's `getOS()` heuristic
 /// approximates from the User-Agent string when the app boots in a browser.
@@ -532,6 +533,7 @@ pub fn run() {
             epsonprint::epson_raw_transact,
             epsonprint::epson_raw_script,
             epsonprint::epson_snmp_ctrl,
+            printers::printers_list,
             print_native,
         ])
         .run(tauri::generate_context!())

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultPrintPrep, prepMarkMarginMm, renderTrimMarksSVG, type PrintPrep } from '../printPrep';
+import { defaultPrintPrep, hasPrep, prepMarkMarginMm, renderTrimMarksSVG, type PrintPrep } from '../printPrep';
 
 /** Historical generic registration output for a 100 x 80 mm trim box — the
  *  byte-identity pin: new prep fields unset must reproduce this exactly. */
@@ -140,5 +140,25 @@ describe('Graphtec Data-Link barcode band', () => {
       .toThrow(/must not start with 'G'/);
     expect(() => renderTrimMarksSVG(100, 80, { ...basePrep, barcodeBand: { linkInfo: 'A123456789' } }))
       .toThrow(/1–9 CODE39 characters/);
+  });
+});
+
+describe('hasPrep & markMarginMm', () => {
+  it('hasPrep is the one definition every print path asks — the barcode band counts on its own', () => {
+    expect(hasPrep(undefined)).toBe(false);
+    expect(hasPrep(defaultPrintPrep)).toBe(false);
+    expect(hasPrep({ ...basePrep, barcodeBand: { linkInfo: 'A1' } })).toBe(true);
+    expect(hasPrep({ ...basePrep, cropMarks: true })).toBe(true);
+    expect(hasPrep({ ...basePrep, bleedMm: 0.5 })).toBe(true);
+    // a lone margin field is not something to draw
+    expect(hasPrep({ ...basePrep, markMarginMm: 50 })).toBe(false);
+  });
+
+  it('markMarginMm raises the margin floor without lowering it (the ARMS 50 mm rule)', () => {
+    expect(prepMarkMarginMm({ ...basePrep, markMarginMm: 50 })).toBe(50);
+    expect(prepMarkMarginMm({ ...basePrep, markMarginMm: 5 })).toBe(12);
+    // Roland's 29 mm reach still beats a smaller floor, and the band's 31 mm too
+    expect(prepMarkMarginMm({ ...basePrep, registrationMarks: true, regMarkStyle: 'roland', markMarginMm: 20 })).toBe(29);
+    expect(prepMarkMarginMm({ ...basePrep, barcodeBand: { linkInfo: 'A12345678' }, markMarginMm: 20 })).toBe(31);
   });
 });

@@ -417,72 +417,19 @@ mod snmp_tests {
 #[cfg(windows)]
 mod imp {
     use super::PrinterDescriptor;
-    use std::ffi::CStr;
     use std::ffi::CString;
-    use std::os::raw::c_char;
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
-    /// Enumerate locally installed + connected printers (level 2 info so
-    /// the port and driver names come along for the UI).
+    /// Installed + connected queues (level 2, so the port and driver names
+    /// come along) — the shared spooler enumeration `printers.rs` owns,
+    /// narrowed to the maintenance dialog's descriptor.
     pub fn list_printers() -> Result<Vec<PrinterDescriptor>, String> {
-        use winapi::um::winspool::{
-            EnumPrintersA, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL, PRINTER_INFO_2A,
-        };
-
-        unsafe {
-            let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
-            let mut needed: u32 = 0;
-            let mut returned: u32 = 0;
-            // First call sizes the buffer; ERROR_INSUFFICIENT_BUFFER is the
-            // expected "success" path here.
-            EnumPrintersA(
-                flags,
-                std::ptr::null_mut(),
-                2,
-                std::ptr::null_mut(),
-                0,
-                &mut needed,
-                &mut returned,
-            );
-            if needed == 0 {
-                return Ok(Vec::new());
-            }
-            let mut buf = vec![0u8; needed as usize];
-            let ok = EnumPrintersA(
-                flags,
-                std::ptr::null_mut(),
-                2,
-                buf.as_mut_ptr(),
-                buf.len() as u32,
-                &mut needed,
-                &mut returned,
-            );
-            if ok == 0 {
-                return Err("EnumPrinters failed — the spooler may be busy.".into());
-            }
-            let infos = buf.as_ptr() as *const PRINTER_INFO_2A;
-            let mut out = Vec::with_capacity(returned as usize);
-            for i in 0..returned as usize {
-                let info = &*infos.add(i);
-                let name = cstr_to_string(info.pPrinterName);
-                let driver = cstr_to_string(info.pDriverName);
-                let port = cstr_to_string(info.pPortName);
-                let is_epson = name.to_ascii_lowercase().contains("epson")
-                    || driver.to_ascii_lowercase().contains("epson");
-                out.push(PrinterDescriptor { name, port, driver, is_epson });
-            }
-            Ok(out)
-        }
-    }
-
-    /// Borrow the spooler-owned C string — never free it.
-    unsafe fn cstr_to_string(p: *mut c_char) -> String {
-        if p.is_null() {
-            String::new()
-        } else {
-            CStr::from_ptr(p).to_string_lossy().into_owned()
-        }
+        crate::printers::enumerate().map(|list| {
+            list.into_iter()
+                .map(|p| PrinterDescriptor { name: p.name, port: p.port, driver: p.driver, is_epson: p.is_epson })
+                .collect()
+        })
     }
 
     /// One bidirectional RAW transaction: send `out`, then drain replies

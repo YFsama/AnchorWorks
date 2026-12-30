@@ -143,6 +143,19 @@ export function t(k: string): string {
 }
 
 /**
+ * `t()` with `{name}` placeholders substituted. The dictionary has no
+ * formatter — call sites used to chain `.replace('{n}', …)` (the MenuBar
+ * "Saved Ns ago" precedent); this is that, shared. Same-language keys keep
+ * their placeholders by convention, so any language substitutes the same
+ * names.
+ */
+export function tf(k: string, params: Record<string, string | number>): string {
+  let out = t(k);
+  for (const [name, value] of Object.entries(params)) out = out.split(`{${name}}`).join(String(value));
+  return out;
+}
+
+/**
  * React hook returning a translator bound to the current language.
  * Components calling `useT()` automatically re-render when the language
  * changes OR when the lazy Chinese dictionary finishes loading: the

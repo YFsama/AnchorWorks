@@ -54,6 +54,7 @@ const PlotterDialog = lazy(() => import('./components/PlotterDialog').then(m => 
 const EpsonMaintDialog = lazy(() => import('./components/EpsonMaintDialog'));
 const CutContourDialog = lazy(() => import('./components/CutContourDialog').then(m => ({ default: m.CutContourDialog })));
 const PrintDialog = lazy(() => import('./components/PrintDialog').then(m => ({ default: m.PrintDialog })));
+const PrinterManagerDialog = lazy(() => import('./components/PrinterManagerDialog').then(m => ({ default: m.PrinterManagerDialog })));
 const TemplatesDialog = lazy(() => import('./components/TemplatesDialog').then(m => ({ default: m.TemplatesDialog })));
 const RecoveryDialog = lazy(() => import('./components/RecoveryDialog').then(m => ({ default: m.RecoveryDialog })));
 const DebugPanel = lazy(() => import('./components/DebugPanel').then(m => ({ default: m.DebugPanel })));
@@ -885,6 +886,7 @@ export default function App() {
   const showEpsonMaint = useEditor(s => s.showEpsonMaint);
   const showCutContour = useEditor(s => s.showCutContour);
   const showPrint = useEditor(s => s.showPrint);
+  const showPrinterManager = useEditor(s => s.showPrinterManager);
   const showDocSettings = useEditor(s => s.showDocSettings);
   const showTemplates = useEditor(s => s.showTemplates);
   const showRepeat = useEditor(s => s.showRepeat);
@@ -1690,6 +1692,11 @@ export default function App() {
       {showPrint && (
         <Suspense fallback={null}>
           <PrintDialog />
+        </Suspense>
+      )}
+      {showPrinterManager && (
+        <Suspense fallback={null}>
+          <PrinterManagerDialog />
         </Suspense>
       )}
       {showDocSettings && (

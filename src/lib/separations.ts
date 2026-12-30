@@ -294,7 +294,9 @@ export function plateSVG(canvas: fabric.Canvas | null, key: string): string {
       for (const child of childrenOf(object)) mark(child, depth + 1);
     };
     canvas.getObjects().forEach((object) => mark(object, 0));
-    return canvas.toSVG();
+    // Pinned to the document like io.exportSVG() — toSVG's default viewBox
+    // follows the zoom/pan viewport, which would crop every plate to the view.
+    return canvas.toSVG({ viewBox: { x: 0, y: 0, width: canvas.width, height: canvas.height } });
   } finally {
     for (const [object, state] of snapshot) {
       object.visible = state.visible;

@@ -1,0 +1,17 @@
+{
+  "kind": "anchorworks-project",
+  "version": 2,
+  "createdAt": 0,
+  "doc": { "width": 400, "height": 300, "unit": "px", "dpi": 96, "background": "#ffffff" },
+  "canvas": {
+    "version": "7.0.0",
+    "background": "#ffffff",
+    "objects": [
+      { "type": "rect", "left": 40, "top": 40, "width": 120, "height": 80, "fill": "#ff8000" },
+      { "type": "rect", "left": 220, "top": 140, "width": 120, "height": 100, "fill": "#0080ff" }
+    ]
+  },
+  "artboards": [],
+  "symbols": [],
+  "cutPaths": []
+}

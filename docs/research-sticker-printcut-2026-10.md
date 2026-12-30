@@ -114,12 +114,30 @@ right-edge guard fix.
 Wave 8: mixed-sheet imposition (per-object items, per-item copies) + direct
 Save PNG / Print-at-exact-size from Production Preview.
 
+Wave 9 (2026-12, printer management + the print → cut hand-off): printer profile
+cards and a print job log (`printerProfiles.ts`, `printJobs.ts`), system print queue
+enumeration with status (`src-tauri/src/printers.rs`), one shared print layout
+(`printLayout.ts`) behind the page SVG, the dialog preview and the hand-off, and the
+hand-off itself (`printCutHandoff.ts`): the printed sheet's cut paths re-based on the
+marks the printer drew, origin = lower-left mark with the paper height = the printed
+mark rectangle (the open-graphtec-server convention below), `TB54,0,0 TB55,1 TB24`
+carrying that rectangle. The Print dialog surfaces the ARMS rules — marks ≥ 50 mm
+from the sheet edge, mark rectangle ≥ 60 × 60 mm, cuts ≥ 1 mm inside — and fixes the
+margin in one click. Found on the way: `exportSVG()` and the preview's `toDataURL()`
+exported the zoom/pan viewport, not the document (viewBox now pinned to the canvas),
+and the Print Prep path printed the canvas at 1 px = 1 mm.
+
 Still open:
 
 - Data-Link hardware validation: waves 5–6 ship the full print-side band + TCP
   transport + protocol library + dialog; what remains is running it against a real
   networked FC/CE cutter (connection persistence semantics, d1 status values, d6
   necessity, reg-vector pre-scan flow).
+- ARMS origin convention on hardware (wave 9): the hand-off assumes (0, 0) = the
+  lower-left mark, paper height = mark-rectangle height, and the TB24 rectangle =
+  the printed one. Unit tests pin the geometry and a pixel-measured e2e pins the
+  print placement; a print-and-cut on a real CE/FC has not been run yet — check the
+  first sheet's cut against its marks before relying on it for production.
 - Full NFP+GA nesting (SVGnest-class web-worker GA) — the raster grid now covers the
   concave-shape cases; NFP would add speed at fine rotations.
 

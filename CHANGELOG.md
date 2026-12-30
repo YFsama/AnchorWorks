@@ -4,6 +4,98 @@ All notable changes to Anchorworks are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added — printer management and print-then-cut (2026-12)
+
+- **Printer manager** (Production ▸ Printer manager…, the top bar's More…
+  menu, the command palette): one saved card per physical printer — the OS
+  print queue it drives, its unprintable margins (class presets + per side),
+  sheet or roll media with one-click roll widths (24 … 1520 mm) and any odd
+  page size, the page / scaling / prep the Print dialog starts from for it,
+  the registration-mark style its cutter reads, the cutter its printed sheets
+  go to, Print then cut on by default, and notes. `Print…` saves and opens
+  the Print dialog on the card. `src/lib/printerProfiles.ts`,
+  `src/components/PrinterManagerDialog.tsx`; cards and the dialog's settings
+  persist in local storage (`vector.printer.profiles`, `vector.printer.prefs`).
+- **Print queue tab**: every print from the Print dialog is logged —
+  printer, page, prep, and for print-then-cut the marks and cut paths the
+  sheet was printed with (`src/lib/printJobs.ts`). A sheet that still owes a
+  cut goes to the plotter from here; Print again reopens the Print dialog on
+  that job's settings; Skip cut / Remove job / Clear log.
+- **System print queues in the desktop app**: a Rust `printers_list` command
+  enumerates the queues with their status (WinSpool on Windows — default,
+  offline, out of paper, jam, paused, printing; CUPS `lpstat` elsewhere),
+  `src-tauri/src/printers.rs` → `src/lib/systemPrinters.ts`. The Print
+  dialog's printer picker lists them with their status and a refresh; the
+  Epson maintenance dialog uses the same list.
+- **The Print dialog follows the printer**: picking a card applies its
+  defaults and adds its page sizes to the picker; a hardware-margin warning
+  (and a red band in the preview) shows while the content or a registration
+  mark would fall inside the printer's unprintable band; `Manage…` hands over
+  to the Printer manager. Settings persist across opens and per printer.
+- **Print then cut**: a switch in the Print dialog turns the registration
+  marks on in the picked printer's style (Graphtec ARMS by default) plus the
+  scale-check block, counts the cut paths queued with the sheet, and reports
+  the Graphtec ARMS rules — marks ≥ 50 mm from the sheet edge, mark rectangle
+  ≥ 60 × 60 mm — with a one-click `Set 50 mm mark margin`. Print logs the
+  sheet with its placement, marks and cut paths, and the toast offers *Send
+  to the plotter*. The plotter dialog then lines up on THAT sheet: its cut
+  paths stand in for the canvas ones, re-based on the printed marks (origin =
+  lower-left mark, one mark-rectangle height up) and the ARMS block carries
+  the printed rectangle; the dialect is never switched for the operator.
+  Sending the job marks the sheet as cut in the queue.
+  `src/lib/printCutHandoff.ts`, `PlotterDialog.tsx` (`data-print-sheet` cards,
+  also for the next sheet waiting when nothing was requested).
+- **Print page geometry**: `src/lib/printPage.ts` (page sizes, orientation,
+  `PrintOptions`) and `src/lib/printLayout.ts` (sheet / box / art in sheet
+  mm) — the one layout the page SVG (`renderPrintPageSvg`), the preview and
+  the cut hand-off share; `printCanvas` returns what it placed.
+- Tests: `printLayout`, `printCutHandoff`, `printerProfiles`, `printJobs`,
+  `systemPrinters`, `printCanvas`, `io` (viewBox pin) unit suites;
+  `PrintDialog.printer` (15), `PrinterManagerDialog` (12),
+  `PlotterDialog.printSheet` (4) component suites; e2e `print-layout.spec`
+  (the preview and the print iframe measured in pixels for fit / actual /
+  fill / Press prep) and `printer-manager.spec` (card → Print dialog →
+  print-then-cut → plotter → queue); `printers.rs` 9 Rust tests incl. a live
+  Windows enumeration.
+
+### Fixed
+
+- **Printing and exporting followed the zoom, not the document.** `exportSVG()`
+  took fabric's default `svgViewportTransformation`, so the SVG viewBox was
+  the current zoom/pan viewport: a zoomed-in canvas printed (and exported —
+  SVG, PDF, plotter canvas mode, separations) as a cropped, magnified view of
+  itself, and the Print preview's `toDataURL()` snapshot did the same. Both
+  now export the document (viewBox pinned to the canvas size; identity
+  viewport for the preview snapshot). Found by the new pixel-measured e2e.
+- **Print scaling**: with Print Prep on the artwork printed unscaled (1 px =
+  1 mm) and cropped to the trim box; 'Fill page' never cropped (CSS
+  `object-fit` does not reach an inline SVG); 'Actual size' was scaled like
+  'Fit'; a barcode band alone did not count as prep. The page SVG now places
+  the artwork in a nested `<svg x y width height viewBox>` with an explicit
+  clipping box, from `printLayout`.
+- 'Actual size' is a true 1:1 at 96 px to the inch and clips at the margin box;
+  'Fill page' crops at it — both used to behave like 'Fit' (documented
+  behaviour, now real). The Help Center "Page sizes" topic describes the
+  picker as it is (A4 / A3 / Letter / Legal plus per-printer sizes).
+- The Print dialog read its "offer the plotter after printing" setting under
+  a mistyped key (always on); `recordPrintJob` keeps the log newest-first
+  when the clock steps back between two prints.
+
+### Verified
+
+- Every suite and spec above green on this change's files (ESLint and `tsc`
+  clean for them); e2e on the production build: 44 print / plotter / sticker /
+  dialog specs (37 existing + 7 new) pass.
+- Windows queue enumeration run live on one Windows 11 machine (8 queues,
+  including offline USB printers). The macOS / Linux CUPS path is covered by
+  parser unit tests only.
+- **Not verified on hardware**: the ARMS origin convention (origin = the
+  lower-left mark, TB24 carrying the printed rectangle) follows
+  open-graphtec-server and the unit tests, and has not been run against a
+  real Graphtec; the Data-Link hand-off remains as open as in 0.20.0.
+
 ## [0.20.0] — 2026-11-27
 
 ### Added — connecting, setting up and debugging a plotter

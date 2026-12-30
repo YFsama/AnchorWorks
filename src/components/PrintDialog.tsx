@@ -1,12 +1,21 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { X, Printer, ChevronRight, ChevronDown, FileText } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { X, Printer, ChevronRight, ChevronDown, FileText, RefreshCw, Settings2, Scissors } from 'lucide-react';
 import { useEditor } from '../store/editor';
-import { PAGE_DIMS_MM, printCanvas, type PrintOptions } from '../lib/printer';
+import { PAGE_DIMS_MM, printCanvas, type BuiltInPageSize, type PrintOptions, type PrintPlacement } from '../lib/printer';
 import { exportPDFReal } from '../lib/io2';
-import { defaultPrintPrep, type PrintPrep } from '../lib/printPrep';
-import { REG_MARK_DEFAULTS, type RegMarkStyle } from '../lib/regMarkGeometry';
+import { defaultPrintPrep, hasPrep, prepMarkMarginMm, type PrintPrep } from '../lib/printPrep';
+import { REG_MARK_DEFAULTS, resolveRegMarkSpec, type RegMarkStyle } from '../lib/regMarkGeometry';
+import { printSheetAndBox } from '../lib/printLayout';
+import {
+  isValidLinkInfo, listPrinterProfiles, loadPrinterPrefs, maxHardwareMarginMm,
+  profilePrintOptions, savePrinterPrefs,
+} from '../lib/printerProfiles';
+import { listMachines } from '../lib/plotterRecords';
+import { fetchSystemPrinters, printerStatusLabelKey, type SystemPrinterList } from '../lib/systemPrinters';
+import { armsProblems, markMarginForArms } from '../lib/printCutHandoff';
+import { recordPrintJob, type PrintJob } from '../lib/printJobs';
 import { PrintPreview } from './PrintPreview';
-import { useT } from '../lib/i18n';
+import { tf, useT } from '../lib/i18n';
 import { toast } from '../lib/toast';
 import { useEscapeClose } from '../lib/hooks/useEscapeClose';
 import { useFocusRestore } from '../lib/hooks/useFocusRestore';
@@ -15,9 +24,10 @@ import { PresetRow } from './ui/PresetRow';
 import { ReviewedFooter } from './ui/ReviewedFooter';
 import { SearchableListActions } from './ui/SearchableListActions';
 
-const PAGE_SIZES: PrintOptions['pageSize'][] = ['A4', 'A3', 'Letter', 'Legal'];
+const PAGE_SIZES: BuiltInPageSize[] = ['A4', 'A3', 'Letter', 'Legal'];
 const MARGIN_PRESETS_MM = [0, 3, 5, 10, 15, 25];
 const BLEED_PRESETS_MM = [0, 1, 2, 3, 5, 10];
+const DEFAULT_OPTS: PrintOptions = { pageSize: 'A4', orientation: 'portrait', fit: 'fit', marginMm: 10 };
 const PRINT_JOB_PRESETS: Array<{ label: string; opts: PrintOptions }> = [
   { label: 'Proof print', opts: { pageSize: 'A4', orientation: 'portrait', fit: 'fit', marginMm: 10 } },
   { label: 'Office full page', opts: { pageSize: 'Letter', orientation: 'portrait', fit: 'fit', marginMm: 5 } },
@@ -42,6 +52,21 @@ const REG_MARK_STYLES: Array<{ value: RegMarkStyle; label: string }> = [
   { value: 'roland', label: 'Roland' },
 ];
 
+/** One row of the page-size picker. */
+interface PageRow {
+  id: string;
+  label: string;
+  w: number;
+  h: number;
+  /** Added by the picked printer profile (the built-ins are not). */
+  custom: boolean;
+}
+
+const BUILTIN_ROWS: PageRow[] = PAGE_SIZES.map((id) => {
+  const [w, h] = PAGE_DIMS_MM[id];
+  return { id, label: id, w, h, custom: false };
+});
+
 function regMarkStyleLabelKey(style: RegMarkStyle): string {
   return REG_MARK_STYLES.find((item) => item.value === style)?.label ?? 'Generic press';
 }
@@ -58,22 +83,45 @@ function prepMatches(a: PrintPrep, b: PrintPrep): boolean {
     && (a.scaleCheck ?? false) === (b.scaleCheck ?? false);
 }
 
+/** Up to two decimals, trailing zeros dropped — margins like 4.2 or 6.35 read
+ *  as typed, whole numbers stay bare. */
+function fmtNum(n: number): string {
+  return String(Math.round(n * 100) / 100);
+}
+
+/** The open document's name for the print log — the window title without
+ *  the app name and the unsaved dot ('' when untitled). */
+function documentLabel(): string {
+  const base = (typeof document !== 'undefined' ? document.title : '')
+    .replace(/^●\s*/, '')
+    .replace(/\s*[—|]\s*Anchorworks\s*$/i, '')
+    .trim();
+  return base;
+}
+
 export function PrintDialog() {
   const t = useT();
   const open = useEditor(s => s.showPrint);
   const openPrep = useEditor(s => s.openPrintPrep);
-  const close = useCallback(() => useEditor.getState().setModal('showPrint', false), []);
-  /** CODE39 link-info gate: 1–9 chars, no leading 'G' (Graphtec-reserved). */
-  const validBarcodeLink = (s: string): boolean =>
-    s.length >= 1 && s.length <= 9 && !s.startsWith('G') && /^[0-9A-Z\-.\s$/%]+$/.test(s);
-  const [opts, setOpts] = useState<PrintOptions>({ pageSize: 'A4', orientation: 'portrait', fit: 'fit', marginMm: 10 });
-  const [prep, setPrep] = useState<PrintPrep>(defaultPrintPrep);
+  const cutPaths = useEditor(s => s.cutPaths);
+  // The dialog used to reset on every open — unlike the Plotter dialog,
+  // which keeps a dialled-in setup. Settings now round-trip through
+  // localStorage: written when the dialog closes, read when it opens.
+  const saved = useMemo(() => loadPrinterPrefs(), []);
+  const [opts, setOpts] = useState<PrintOptions>(saved.opts);
+  const [prep, setPrep] = useState<PrintPrep>(saved.prep);
   const [prepOpen, setPrepOpen] = useState(false);
-  const [barcodeLink, setBarcodeLink] = useState('');
+  const [barcodeLink, setBarcodeLink] = useState(saved.barcodeLink);
   // True once the operator hand-edits the vendor arm/stroke values — style
   // switches then keep the edited numbers instead of re-prefilling defaults
   // (the "Style default" chip clears it again).
-  const [regMarkCustom, setRegMarkCustom] = useState(false);
+  const [regMarkCustom, setRegMarkCustom] = useState(saved.regMarkCustom);
+  const [printThenCut, setPrintThenCut] = useState(saved.printThenCut);
+  const [sendToPlotterAfter, setSendToPlotterAfter] = useState(saved.sendToPlotterAfter);
+  const [profileId, setProfileId] = useState(saved.profileId);
+  // Saved printers, read once: this dialog remounts on every open.
+  const profiles = useMemo(() => listPrinterProfiles(), []);
+  const [system, setSystem] = useState<SystemPrinterList | null>(null);
   const [pageQuery, setPageQuery] = useState('');
   const [reviewedPageSearchAction, setReviewedPageSearchAction] = useReviewedAction();
   const [reviewedPrintJobPreset, setReviewedPrintJobPreset] = useReviewedAction();
@@ -87,30 +135,73 @@ export function PrintDialog() {
     useEditor.getState().setModal('openPrintPrep', false);
   }
 
+  // Spooler view for the picked printer's status line — read once per open
+  // (and on Refresh); no polling, the dialog is not a monitor.
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void fetchSystemPrinters().then((list) => { if (alive) setSystem(list); });
+    return () => { alive = false; };
+  }, [open]);
+
+  const persist = () => savePrinterPrefs({ profileId, opts, prep, barcodeLink, regMarkCustom, printThenCut, sendToPlotterAfter });
+  const close = () => {
+    persist();
+    useEditor.getState().setModal('showPrint', false);
+  };
+
   // Escape close — capture phase, consistent with the rest of the dialog system.
   useEscapeClose(open, close);
   useFocusRestore(open);
 
+  const profile = profileId ? profiles.find((p) => p.id === profileId) ?? null : null;
+  const hardware = maxHardwareMarginMm(profile);
+  // Page sizes: the built-ins plus whatever the picked printer brings. A
+  // dozen rows at most — computed, not memoised (React Compiler refuses a
+  // manual memo over state-derived object members).
+  const pageRows: PageRow[] = profile && profile.paperSizes.length
+    ? [...BUILTIN_ROWS, ...profile.paperSizes.map<PageRow>((s) => ({ id: s.id, label: s.name, w: s.w, h: s.h, custom: true }))]
+    : BUILTIN_ROWS;
+
   const normalizedPageQuery = pageQuery.trim().toLowerCase();
-  const filteredPageSizes = useMemo(() => {
-    if (!normalizedPageQuery) return PAGE_SIZES;
-    return PAGE_SIZES.filter((size) => {
-      const [width, height] = PAGE_DIMS_MM[size];
-      const haystack = `${size} ${width} ${height} mm`.toLowerCase();
-      return haystack.includes(normalizedPageQuery);
-    });
-  }, [normalizedPageQuery]);
-  const reviewedPageSize = filteredPageSizes.includes(opts.pageSize) ? opts.pageSize : filteredPageSizes[0];
+  const filteredPageSizes: PageRow[] = normalizedPageQuery
+    ? pageRows.filter((row) => `${row.id} ${row.label} ${row.w} ${row.h} mm`.toLowerCase().includes(normalizedPageQuery))
+    : pageRows;
+  const reviewedPageSize = filteredPageSizes.find((r) => r.id === opts.pageSize) ?? filteredPageSizes[0];
   const reviewedPageSizeIndex = reviewedPageSize ? filteredPageSizes.indexOf(reviewedPageSize) : -1;
 
   if (!open) return null;
 
   // The vendor style only changes geometry when the registration marks are
-  // on; the scale-check block renders on its own. Mirrors printer.ts's
-  // hasPrep / io2.ts's wantPrep so prep flows to print/PDF exactly when the
-  // libs would draw something.
+  // on; the scale-check block renders on its own. One definition for every
+  // output path now (printPrep.hasPrep) — the barcode band included.
   const regStyle: RegMarkStyle = prep.regMarkStyle ?? 'generic';
-  const prepActive = prep.cropMarks || prep.registrationMarks || prep.pageInfo || prep.bleedMm > 0 || prep.scaleCheck === true || !!prep.barcodeBand;
+  const prepActive = hasPrep(prep);
+  const activePrep = prepActive ? prep : undefined;
+  // How far the printed content stays clear of the sheet edge: the mark
+  // margin with prep, the page margin without.
+  const edgeClearanceMm = prepActive ? Math.max(0, prep.bleedMm) + prepMarkMarginMm(prep) : Math.max(0, opts.marginMm);
+  const hardwareTooTight = hardware > 0 && edgeClearanceMm + 1e-9 < hardware;
+  const cutCount = cutPaths.filter((p) => p.kind !== 'regmark').length;
+  const armsIssues = printThenCut && regStyle === 'graphtec-arms' ? armsProblems(opts, prep) : [];
+  const linkedCutter = profile?.cutterMachineId ? listMachines().find((m) => m.id === profile.cutterMachineId) : undefined;
+
+  /** Pick a printer: its card's settings become the starting point (every
+   *  field stays overridable). Back to "system dialog" keeps what is set. */
+  const applyProfile = (id: string) => {
+    setProfileId(id);
+    const picked = id ? profiles.find((p) => p.id === id) ?? null : null;
+    if (!picked) return;
+    setOpts(profilePrintOptions(picked));
+    setPrep(picked.defaults.prep);
+    setRegMarkCustom(false);
+    setPrintThenCut(picked.printThenCut);
+  };
+
+  const selectPageSize = (row: PageRow) => {
+    // A profile page carries its size along; a built-in drops the field.
+    setOpts(row.custom ? { ...opts, pageSize: row.id, pageMm: [row.w, row.h] } : { ...opts, pageSize: row.id, pageMm: undefined });
+  };
 
   /** Switch the vendor mark style. Arm/stroke re-prefill from the style's
    *  defaults on every switch until the operator edits them by hand
@@ -125,27 +216,101 @@ export function PrintDialog() {
         : { ...p, regMarkStyle: style, regMarkArmMm: REG_MARK_DEFAULTS[style].armMm, regMarkStrokeMm: REG_MARK_DEFAULTS[style].strokeMm });
   };
 
+  /** Registration marks off means nothing for a cutter to line up on. */
+  const setRegistrationMarks = (on: boolean) => {
+    setPrep({ ...prep, registrationMarks: on });
+    if (!on) setPrintThenCut(false);
+  };
+
+  const applyPrepPreset = (preset: PrintPrep) => {
+    setPrep(preset);
+    setRegMarkCustom(false);
+    if (!preset.registrationMarks) setPrintThenCut(false);
+  };
+
+  /** Print then cut: the sheet gets registration marks the cutter reads
+   *  (the picked printer's style, else Graphtec ARMS — the one read
+   *  optically today) and the scale-check block, since a rescaled print
+   *  can never line up with its cut. */
+  const togglePrintThenCut = (on: boolean) => {
+    setPrintThenCut(on);
+    if (!on) return;
+    const style: RegMarkStyle = regStyle !== 'generic' ? regStyle : (profile?.regMarkStyle ?? 'graphtec-arms');
+    setPrep((p) => ({
+      ...p,
+      registrationMarks: true,
+      scaleCheck: true,
+      regMarkStyle: style,
+      // A vendor style needs its arm/stroke; a style already in place keeps
+      // whatever the operator dialled in.
+      ...((p.regMarkStyle ?? 'generic') === 'generic' ? { regMarkArmMm: REG_MARK_DEFAULTS[style].armMm, regMarkStrokeMm: REG_MARK_DEFAULTS[style].strokeMm } : {}),
+    }));
+  };
+
   const handlePrint = () => {
+    let placement: PrintPlacement | null;
     try {
-      printCanvas(opts, prepActive ? prep : undefined);
+      placement = printCanvas(opts, activePrep);
     } catch (e) {
       toast.error((e as Error).message, { title: t('Print failed') });
       return;
     }
+    // Log the job with what a cutter needs to line up on THAT sheet: the
+    // placement the printer drew and the cut paths as they are right now.
+    let job: PrintJob | null = null;
+    if (placement) {
+      const cuts = cutPaths.filter((c) => c.kind !== 'regmark');
+      const spec = resolveRegMarkSpec(regStyle, prep.regMarkArmMm, prep.regMarkStrokeMm);
+      const { sheet, box } = printSheetAndBox(opts, activePrep);
+      job = recordPrintJob({
+        label: documentLabel() || t('Untitled'),
+        profileId,
+        profileName: profile?.name ?? '',
+        printerName: profile?.systemPrinter ?? '',
+        opts,
+        prep: prep ?? defaultPrintPrep,
+        sheet,
+        viewBox: placement.viewBox,
+        scale: placement.layout.scale,
+        marks: activePrep?.registrationMarks ? { style: regStyle, armMm: spec.armMm, strokeMm: spec.strokeMm, rect: box } : undefined,
+        linkInfo: activePrep?.barcodeBand?.linkInfo ?? '',
+        status: 'submitted',
+        cutSnapshot: cuts,
+        cutCount: cuts.length,
+      });
+    }
     close();
+    const pending = job?.cut === 'pending' ? job : null;
+    if (pending && sendToPlotterAfter) {
+      toast.show({
+        kind: 'info',
+        title: t('Print job submitted'),
+        message: t('Once the sheet leaves the printer, its cut job is waiting.'),
+        duration: 15000,
+        action: {
+          label: t('Send to plotter'),
+          onClick: () => {
+            const store = useEditor.getState();
+            store.setPlotterPrintJobId(pending.id);
+            store.setModal('showPlotter', true);
+          },
+        },
+      });
+    }
   };
   const handlePDF = () => {
-    void exportPDFReal({ pageSize: opts.pageSize, orientation: opts.orientation, prep: prepActive ? prep : undefined })
+    void exportPDFReal({ pageSize: opts.pageSize, pageMm: opts.pageMm, orientation: opts.orientation, prep: activePrep })
       .catch((e: unknown) => toast.error((e as Error).message, { title: t('Export failed') }));
     close();
   };
   const resetPrintSettings = () => {
-    setOpts({ pageSize: 'A4', orientation: 'portrait', fit: 'fit', marginMm: 10 });
+    setOpts({ ...DEFAULT_OPTS });
     setPrep(defaultPrintPrep);
     setRegMarkCustom(false);
     setBarcodeLink('');
     setPageQuery('');
     setPrepOpen(false);
+    setPrintThenCut(false);
     setReviewedOutputAction(t('Reset print settings'));
   };
   const handlePrintJobPresetKeys = makeRovingKeys({
@@ -153,7 +318,7 @@ export function PrintDialog() {
     setReview: setReviewedPrintJobPreset,
     onNavigate: (button) => {
       const preset = PRINT_JOB_PRESETS[Number(button?.dataset.printJobPresetIndex ?? -1)];
-      if (preset) setOpts(preset.opts);
+      if (preset) setOpts({ ...preset.opts, pageMm: undefined });
     },
   });
   const orientationKeys = makeSegmentKeys({
@@ -177,10 +342,7 @@ export function PrintDialog() {
     current: PRINT_PREP_PRESETS.find((preset) => prepMatches(prep, preset.prep))?.label ?? '',
     apply: (next) => {
       const preset = PRINT_PREP_PRESETS.find((item) => item.label === next);
-      if (preset) {
-        setPrep(preset.prep);
-        setRegMarkCustom(false);
-      }
+      if (preset) applyPrepPreset(preset.prep);
     },
     onReview: (button) => setReviewedPrepPreset(button?.dataset.review ?? ''),
   });
@@ -201,7 +363,7 @@ export function PrintDialog() {
     if (buttons.length === 0) return;
     event.preventDefault();
     const activeIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
-    const selectedIndex = filteredPageSizes.indexOf(opts.pageSize);
+    const selectedIndex = filteredPageSizes.findIndex((r) => r.id === opts.pageSize);
     const currentIndex = activeIndex >= 0 ? activeIndex : Math.max(0, selectedIndex);
     const columns = 2;
     const nextIndex = event.key === 'Home'
@@ -209,13 +371,18 @@ export function PrintDialog() {
       : event.key === 'End'
         ? buttons.length - 1
         : Math.min(buttons.length - 1, Math.max(0, currentIndex + (event.key === 'ArrowDown' ? columns : event.key === 'ArrowUp' ? -columns : event.key === 'ArrowRight' ? 1 : -1)));
-    const nextSize = filteredPageSizes[nextIndex];
-    if (!nextSize) return;
-    setOpts({ ...opts, pageSize: nextSize });
+    const nextRow = filteredPageSizes[nextIndex];
+    if (!nextRow) return;
+    selectPageSize(nextRow);
     requestAnimationFrame(() => buttons[nextIndex]?.focus());
   };
-  const [pageWidth, pageHeight] = PAGE_DIMS_MM[opts.pageSize];
-  const pageSummaryLabel = `${opts.pageSize} ${opts.orientation === 'landscape' ? pageHeight : pageWidth}×${opts.orientation === 'landscape' ? pageWidth : pageHeight}mm`;
+  // A profile-defined page shows its own name; a built-in its id.
+  const pageRow = pageRows.find((r) => r.id === opts.pageSize);
+  const pageW = pageRow?.w ?? PAGE_DIMS_MM.A4[0];
+  const pageH = pageRow?.h ?? PAGE_DIMS_MM.A4[1];
+  const pageName = pageRow ? (pageRow.custom ? pageRow.label : pageRow.id) : opts.pageSize;
+  const landscape = opts.orientation === 'landscape';
+  const pageSummaryLabel = `${pageName} ${landscape ? pageH : pageW}×${landscape ? pageW : pageH}mm`;
   const fitSummaryLabel = opts.fit === 'actual' ? t('Actual size') : opts.fit === 'fit' ? t('Fit to page') : t('Fill page');
   const prepSummaryLabel = prepActive
     ? [
@@ -227,9 +394,11 @@ export function PrintDialog() {
       prep.pageInfo ? t('Page info') : null,
     ].filter(Boolean).join(' · ')
     : t('No prep');
-  const printSummaryLabel = `${pageSummaryLabel} · ${t(opts.orientation === 'landscape' ? 'Landscape' : 'Portrait')} · ${fitSummaryLabel} · ${t('Margin')} ${opts.marginMm}mm · ${prepSummaryLabel}`;
+  const printSummaryLabel = `${pageSummaryLabel} · ${t(opts.orientation === 'landscape' ? 'Landscape' : 'Portrait')} · ${fitSummaryLabel} · ${t('Margin')} ${opts.marginMm}mm · ${prepSummaryLabel}`
+    + (profile ? ` · ${profile.name}` : '')
+    + (printThenCut ? ` · ${t('Print then cut')}` : '');
   const formatJobPresetReview = (preset: { label: string; opts: PrintOptions }) => {
-    const [presetWidth, presetHeight] = PAGE_DIMS_MM[preset.opts.pageSize];
+    const [presetWidth, presetHeight] = PAGE_DIMS_MM[preset.opts.pageSize as BuiltInPageSize];
     const presetPage = preset.opts.orientation === 'landscape'
       ? `${preset.opts.pageSize} ${presetHeight}×${presetWidth}mm`
       : `${preset.opts.pageSize} ${presetWidth}×${presetHeight}mm`;
@@ -267,6 +436,8 @@ export function PrintDialog() {
     setReview: setReviewedOutputAction,
   });
 
+  const queue = profile?.systemPrinter ? system?.printers.find((p) => p.name === profile.systemPrinter) : undefined;
+
   return (
     <div
       className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50"
@@ -285,6 +456,67 @@ export function PrintDialog() {
         <div className="flex gap-4 flex-1 min-h-0">
         <div className="w-[320px] shrink-0 flex flex-col min-h-0">
         <div className="flex-1 min-h-0 overflow-y-auto">
+        <div className="mb-2">
+          <div className="field-label mb-1">{t('Printer')}</div>
+          <div className="flex items-center gap-1">
+            <select
+              className="input text-xs py-1! flex-1 min-w-0"
+              value={profileId}
+              onChange={(e) => applyProfile(e.target.value)}
+              aria-label={t('Printer')}
+            >
+              <option value="">{t('System print dialog')}</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn px-1.5! py-1! text-[10px]! flex items-center gap-1 shrink-0"
+              onClick={() => { close(); useEditor.getState().setModal('showPrinterManager', true); }}
+              title={t('Manage printers, page sizes and the print queue')}
+              aria-label={t('Manage printers…')}
+            >
+              <Settings2 size={12} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="mt-1 flex items-center gap-1 text-[10px] text-muted min-h-[14px]">
+            {profile?.systemPrinter ? (
+              <>
+                <span className="truncate" title={profile.systemPrinter}>{profile.systemPrinter}</span>
+                {system === null ? null : system.error ? (
+                  <span className="text-warning" title={system.error}>{t('Printer status unavailable')}</span>
+                ) : queue ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span data-printer-status={queue.status} className={queue.status === 'idle' ? 'text-success' : 'text-warning'}>
+                      {t(printerStatusLabelKey(queue.status))}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-warning">{t('Not installed on this computer')}</span>
+                )}
+                <button
+                  type="button"
+                  className="ml-auto text-muted hover:text-ink p-0.5 disabled:opacity-40"
+                  onClick={() => { setSystem(null); void fetchSystemPrinters().then(setSystem); }}
+                  disabled={system === null}
+                  aria-label={t('Refresh printer status')}
+                  title={t('Refresh printer status')}
+                >
+                  <RefreshCw size={11} aria-hidden="true" />
+                </button>
+              </>
+            ) : (
+              <span>{t('Pick the printer in the system print dialog.')}</span>
+            )}
+          </div>
+          {hardwareTooTight && profile && (
+            <div className="mt-1 rounded border border-warning/50 bg-warning/10 px-2 py-1.5 text-[10px] text-warning leading-snug" role="alert" data-print-hardware-warning>
+              {tf('Content sits {a} mm from the sheet edge; this printer cannot print within {b} mm of it.', { a: fmtNum(edgeClearanceMm), b: fmtNum(hardware) })}
+            </div>
+          )}
+        </div>
         <div className="mb-2">
           <div className="field-label">{t('Print job presets')}</div>
           <PresetRow
@@ -307,7 +539,7 @@ export function PrintDialog() {
                 key: preset.label,
                 className: `rounded-md border px-2 py-1 text-[10px] transition ${active ? 'border-accent2 bg-accent2/15 text-ink' : 'border-border bg-panel2 text-muted hover:text-ink hover:border-accent2/60'}`,
                 pressed: active,
-                onClick: () => setOpts(preset.opts),
+                onClick: () => setOpts({ ...preset.opts, pageMm: undefined }),
                 title: t(`${preset.label} settings`),
                 data: { 'print-job-preset-index': PRINT_JOB_PRESETS.indexOf(preset), review: formatJobPresetReview(preset) },
                 children: t(preset.label),
@@ -324,7 +556,7 @@ export function PrintDialog() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.nativeEvent.isComposing && filteredPageSizes[0]) {
                     e.preventDefault();
-                    setOpts({ ...opts, pageSize: filteredPageSizes[0] });
+                    selectPageSize(filteredPageSizes[0]);
                     return;
                   }
                   if (e.key === 'ArrowDown' && filteredPageSizes[0]) {
@@ -344,7 +576,7 @@ export function PrintDialog() {
                 className="min-w-0 flex-1 bg-transparent outline-hidden text-xs text-ink placeholder:text-muted/70"
               />
               <span className="text-[10px] text-muted tabular-nums whitespace-nowrap" aria-live="polite">
-                {normalizedPageQuery ? `${filteredPageSizes.length} / ${PAGE_SIZES.length} ${t('matches')}` : `${PAGE_SIZES.length} ${t('sizes')}`}
+                {normalizedPageQuery ? `${filteredPageSizes.length} / ${pageRows.length} ${t('matches')}` : `${pageRows.length} ${t('sizes')}`}
               </span>
               {pageQuery && (
                 <SearchableListActions
@@ -363,7 +595,7 @@ export function PrintDialog() {
                     review: t('Use first search result'),
                     title: t('Use first search result'),
                     className: 'text-[10px] text-accent2 hover:text-accent disabled:opacity-40',
-                    onActivate: () => { if (filteredPageSizes[0]) setOpts({ ...opts, pageSize: filteredPageSizes[0] }); },
+                    onActivate: () => { if (filteredPageSizes[0]) selectPageSize(filteredPageSizes[0]); },
                     disabled: filteredPageSizes.length === 0,
                   }}
                   clear={{
@@ -378,7 +610,7 @@ export function PrintDialog() {
             </div>
             <div id="print-page-size-review-status" className="sr-only" aria-live="polite">
               {reviewedPageSize
-                ? `${t('Reviewing')} ${reviewedPageSize} ${reviewedPageSizeIndex + 1} / ${filteredPageSizes.length}. ${t('Use arrow keys to review page sizes')}`
+                ? `${t('Reviewing')} ${reviewedPageSize.label} ${reviewedPageSizeIndex + 1} / ${filteredPageSizes.length}. ${t('Use arrow keys to review page sizes')}`
                 : t('No page sizes found.')}
             </div>
             <div
@@ -389,22 +621,22 @@ export function PrintDialog() {
               title={t('Use arrow keys to review page sizes')}
               onKeyDown={handlePageSizeKeys}
             >
-              {filteredPageSizes.map((size) => {
-                const [width, height] = PAGE_DIMS_MM[size];
-                const active = opts.pageSize === size;
+              {filteredPageSizes.map((row) => {
+                const active = opts.pageSize === row.id;
                 return (
-		                  <button
-	                    key={size}
-	                    ref={size === filteredPageSizes[0] ? firstPageSizeRef : undefined}
-	                    type="button"
-	                    data-page-size-option
-	                    role="option"
+                  <button
+                    key={row.id}
+                    ref={row === filteredPageSizes[0] ? firstPageSizeRef : undefined}
+                    type="button"
+                    data-page-size-option
+                    data-page-size-custom={row.custom ? 'true' : undefined}
+                    role="option"
                     aria-selected={active}
-                    onClick={() => setOpts({ ...opts, pageSize: size })}
+                    onClick={() => selectPageSize(row)}
                     className={`rounded-md border px-2 py-1 text-left text-xs transition ${active ? 'border-accent2 bg-accent2/15 text-ink' : 'border-border bg-panel2 text-muted hover:text-ink hover:border-accent2/60'}`}
                   >
-                    <span className="block font-medium">{size}</span>
-                    <span className="block text-[10px] opacity-80">{width} × {height} mm</span>
+                    <span className="block font-medium truncate">{row.label}</span>
+                    <span className="block text-[10px] opacity-80">{row.w} × {row.h} mm</span>
                   </button>
                 );
               })}
@@ -479,7 +711,7 @@ export function PrintDialog() {
         </Field>
         <Field label={t('Margin (mm)')}>
           <div className="space-y-1">
-            <input type="number" className="input-num" value={opts.marginMm} onChange={(e) => setOpts({ ...opts, marginMm: +e.target.value })} />
+            <input type="number" className="input-num" value={opts.marginMm} min={0} max={100} onChange={(e) => setOpts({ ...opts, marginMm: +e.target.value })} />
             <PresetRow
               statusId="print-margin-preset-review-status"
               className="grid grid-cols-6 gap-1"
@@ -547,10 +779,7 @@ export function PrintDialog() {
                       key: preset.label,
                       className: `rounded-md border px-2 py-1 text-[10px] transition ${active ? 'border-accent2 bg-accent2/15 text-ink' : 'border-border bg-panel2 text-muted hover:text-ink hover:border-accent2/60'}`,
                       pressed: active,
-                      onClick: () => {
-                        setPrep(preset.prep);
-                        setRegMarkCustom(false);
-                      },
+                      onClick: () => applyPrepPreset(preset.prep),
                       title: t(`${preset.label} settings`),
                       data: { value: preset.label, review: formatPrepPresetReview(preset) },
                       children: t(preset.label),
@@ -606,7 +835,7 @@ export function PrintDialog() {
               <ToggleRow
                 label={t('Registration marks')}
                 checked={prep.registrationMarks}
-                onChange={(v) => setPrep({ ...prep, registrationMarks: v })}
+                onChange={setRegistrationMarks}
               />
               <Field label={t('Registration mark style')}>
                 <div
@@ -693,7 +922,7 @@ export function PrintDialog() {
                   ...prep,
                   // A stale/invalid typed link never reaches the geometry
                   // layer (which throws) — the toggle seeds the safe default.
-                  barcodeBand: v ? { linkInfo: validBarcodeLink(barcodeLink) ? barcodeLink : 'ANCHOR01' } : undefined,
+                  barcodeBand: v ? { linkInfo: isValidLinkInfo(barcodeLink) ? barcodeLink : 'ANCHOR01' } : undefined,
                 })}
                 hint={t('Graphtec roll-media CODE39 band + 50×9 mm Start Mark for Data-Link job handoff')}
               />
@@ -708,7 +937,7 @@ export function PrintDialog() {
                     onChange={(e) => {
                       const val = e.target.value.toUpperCase();
                       setBarcodeLink(val);
-                      if (validBarcodeLink(val)) {
+                      if (isValidLinkInfo(val)) {
                         setPrep(p => ({ ...p, barcodeBand: { linkInfo: val } }));
                       }
                     }}
@@ -724,6 +953,52 @@ export function PrintDialog() {
                 checked={prep.pageInfo}
                 onChange={(v) => setPrep({ ...prep, pageInfo: v })}
               />
+            </div>
+          )}
+        </div>
+
+        {/* Print then cut — the sheet's cut job is logged with its marks so
+            the plotter can line up on what the printer drew. */}
+        <div className="mt-3 border-t border-border pt-2" data-print-then-cut={printThenCut ? 'on' : 'off'}>
+          <ToggleRow
+            label={t('Print then cut')}
+            checked={printThenCut}
+            onChange={togglePrintThenCut}
+            hint={t('Prints registration marks and queues the cut paths with the sheet for the plotter')}
+          />
+          {printThenCut && (
+            <div className="mt-2 space-y-1.5 text-[10px]">
+              <div className="flex items-center gap-1.5 text-muted">
+                <Scissors size={11} aria-hidden="true" className="shrink-0" />
+                {cutCount > 0
+                  ? tf('{n} cut paths queued with this sheet', { n: cutCount })
+                  : <span className="text-warning">{t('No cut paths on the canvas — add a Cut Contour first.')}</span>}
+              </div>
+              {armsIssues.map((problem) => (
+                <div key={problem} className="flex items-center gap-1.5" role="alert" data-arms-problem={problem}>
+                  <span className="text-warning flex-1">{t(problem)}</span>
+                  {problem === 'ARMS marks are too close to the sheet edge' && (
+                    <button
+                      type="button"
+                      className="btn py-0.5! px-1.5! text-[10px]!"
+                      onClick={() => setPrep({ ...prep, markMarginMm: markMarginForArms(prep) })}
+                      title={t('Widen the mark margin to the 50 mm Graphtec asks for')}
+                    >
+                      {t('Set 50 mm mark margin')}
+                    </button>
+                  )}
+                </div>
+              ))}
+              <ToggleRow
+                label={t('Offer to send to the plotter after printing')}
+                checked={sendToPlotterAfter}
+                onChange={setSendToPlotterAfter}
+              />
+              <div className="text-muted">
+                {linkedCutter
+                  ? tf('Cut on {name}', { name: linkedCutter.name })
+                  : (profile ? t('No cutter linked to this printer yet — pick one in Printer Manager.') : t('Link a cutter to a printer in Printer Manager to route sheets automatically.'))}
+              </div>
             </div>
           )}
         </div>
@@ -755,15 +1030,23 @@ export function PrintDialog() {
         />
         </div>
 
-        {/* Live WYSIWYG preview of the page, margins, fit + any prep marks. */}
+        {/* Live WYSIWYG preview of the sheet: page, margins, fit, prep marks
+            and the printer's unprintable band. */}
         <div className="flex-1 min-w-0 flex flex-col">
           <div className="field-label">{t('Preview')}</div>
           <PrintPreview
             opts={opts}
-            prep={prepActive ? prep : undefined}
+            prep={activePrep}
+            hardware={profile?.margins}
             refreshKey={open}
             className="w-full flex-1 min-h-[280px] bg-panel2 border border-border rounded-sm"
           />
+          {profile && (profile.margins.left > 0 || profile.margins.top > 0 || profile.margins.right > 0 || profile.margins.bottom > 0) && (
+            <div className="mt-1 text-[10px] text-muted">
+              <span className="inline-block w-2 h-2 align-[-1px] mr-1 bg-[#e11d48]/20 border border-[#e11d48]/60" aria-hidden="true" />
+              {tf('Unprintable band: {left} / {top} / {right} / {bottom} mm (left / top / right / bottom)', { left: profile.margins.left, top: profile.margins.top, right: profile.margins.right, bottom: profile.margins.bottom })}
+            </div>
+          )}
         </div>
         </div>
       </div>
