@@ -357,6 +357,28 @@ test.describe('plotter dialog workflow', () => {
     await shot(page, dialog, 'home-connected-verified');
   });
 
+  test('④ Test cut on the Cutting tab is a job in miniature: cut at the blade, no IN;, no sheet feed', async ({ page }) => {
+    await stubSerial(page);
+    await setupSession(page);
+    const dialog = await openPlotter(page);
+
+    await dialog.locator('[data-testid="plotter-home-test-cut"]').click();
+    // The port was opened and asked once on the test's behalf, then the pattern streamed.
+    await expect.poll(async () => (await stub(page)).written, { timeout: 8_000 }).toMatch(/^OH;[\s\S]*PD/);
+    await expect(page.getByText(/Test cut sent/).first()).toBeVisible({ timeout: 8_000 });
+    const wire = (await stub(page)).written;
+    const pattern = wire.slice(wire.indexOf('OH;') + 3);
+    // It never resets the machine and never feeds the sheet: the origin set on the panel survives the test.
+    expect(pattern).not.toMatch(/(?<![A-Za-z])IN;/);
+    expect(pattern).not.toContain('!PG');
+    // And it is cut at the blade: a 20 mm square whose corner is the machine origin (40 plotter units to the mm).
+    const coords = Array.from(pattern.matchAll(/P[UD]([\d.,-]+);/g)).flatMap(m => m[1].split(',').map(Number));
+    expect(coords.length).toBeGreaterThan(8);
+    expect(Math.min(...coords)).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...coords)).toBeLessThanOrEqual(860);
+    await expect(selectedTabId(dialog)).resolves.toBe('plotter-tab-home');
+  });
+
   test('⑤ diagnostics start collapsed; once linked the positioning card is on screen, uncollapsed, next to the test cuts', async ({ page }) => {
     await stubSerial(page);
     await setupSession(page);

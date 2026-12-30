@@ -52,10 +52,11 @@ export function PlotterPlacement({
 
   const jobW = mb.x1 - mb.x0;
   const jobH = mb.y1 - mb.y0;
-  const n = geo.copies;
+  // Drawn copies — the picture's own limit; the flag below (geo.outside) counts them all.
+  const n = Math.min(50, geo.copies);
   // The generator's own pitch (plotter.ts replicateJob): the job's far edge plus the gap — not the job's width, which would tighten a page-placed row.
   const pitch = mb.x1 + Math.max(0, copyGapMm);
-  const rowW = geo.rowEndMm - mb.x0;
+  const rowW = mb.x1 + (n - 1) * pitch - mb.x0;
   const outsideCount = geo.outside.reduce((acc, flag) => acc + (flag ? 1 : 0), 0);
 
   // The material as drawn: the real thing up to a comfortable overhang,
