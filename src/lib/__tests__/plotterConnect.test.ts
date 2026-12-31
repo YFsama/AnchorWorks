@@ -134,9 +134,11 @@ describe('which port "Connect" opens', () => {
 });
 
 describe('the nudge', () => {
-  it('HP-GL: pen up, 3 mm right, 3 mm back — ends where it started, in absolute mode again', () => {
-    expect(buildNudge('hpgl', 'mm')).toBe('PU;PR120,0;PR-120,0;PA;');
-    expect(buildNudge('hpgl', 'in')).toBe(`PU;PR${Math.round((3 / 25.4) * 1016)},0;PR-${Math.round((3 / 25.4) * 1016)},0;PA;`);
+  it('HP-GL: pen up, 3 mm right from the origin, 3 mm back — PU/PA only, absolute, never negative', () => {
+    expect(buildNudge('hpgl', 'mm')).toBe('PU;PA0,0;PA120,0;PA0,0;');
+    expect(buildNudge('hpgl', 'in')).toBe(`PU;PA0,0;PA${Math.round((3 / 25.4) * 1016)},0;PA0,0;`);
+    // Some Chinese boards ignore `PR`, others reject negative coordinates: neither may appear.
+    expect(buildNudge('hpgl', 'mm')).not.toMatch(/PR|-/);
   });
 
   it('G-code: two relative jogs that cancel', () => {
@@ -286,7 +288,7 @@ describe('connectCutter', () => {
     expect(plotterConnectSession.getSnapshot()).toMatchObject({ phase: 'open', port: 'COM3', baud: 9600, reply: 'none' });
     await nudgeCutter('hpgl', 'mm');
     expect(plotterConnectSession.getSnapshot()).toMatchObject({ phase: 'open', nudge: 'sent' });
-    expect(send.mock.calls.map(c => String(c[0]))).toContain('PU;PR120,0;PR-120,0;PA;');
+    expect(send.mock.calls.map(c => String(c[0]))).toContain('PU;PA0,0;PA120,0;PA0,0;');
     confirmNudge(true);
     expect(plotterConnectSession.getSnapshot()).toMatchObject({ phase: 'verified', nudge: 'confirmed' });
     open.mockRestore();

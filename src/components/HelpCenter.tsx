@@ -2469,7 +2469,8 @@ function buildTopics(t: (k: string) => string): Topic[] {
             Amber <strong>Port open — machine not confirmed yet</strong> is the
             honest state of most Chinese cutters: the port is ours, but they
             never answer a query. Press <strong>Nudge the head</strong>: the
-            carriage moves 3 mm right and back, blade up.{' '}
+            carriage goes to the origin (where you set it), moves 3 mm right
+            and back, blade up.{' '}
             <strong>Yes, it moved</strong> turns the bar green — connected.{' '}
             <strong>No, it did not move</strong> opens the troubleshoot steps:
             port, open, baud rate (try another — the head should nudge each

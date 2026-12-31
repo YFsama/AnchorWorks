@@ -457,9 +457,11 @@ describe('sniffFormat', () => {
 
 describe('buildMoveTo', () => {
   it('emits an absolute pen-up move in HP-GL plotter units — saying PA; first', () => {
-    expect(buildMoveTo('hpgl', 10, 5, 'mm')).toBe('PA;PU400,200;');
-    expect(buildMoveTo('hpgl', 1, 0, 'in')).toBe('PA;PU1016,0;');
-    expect(buildMoveTo('hpgl', 0, 0, 'mm')).toBe('PA;PU0,0;'); // home
+    // `PU;` then `PAx,y;`: `PUx,y` lifts but does not travel on a Creation CT630.
+    expect(buildMoveTo('hpgl', 10, 5, 'mm')).toBe('PA;PU;PA400,200;');
+    expect(buildMoveTo('hpgl', 1, 0, 'in')).toBe('PA;PU;PA1016,0;');
+    expect(buildMoveTo('hpgl', 0, 0, 'mm')).toBe('PA;PU;PA0,0;'); // home
+    expect(buildMoveTo('hpgl', 10, 5, 'mm')).not.toMatch(/^PA;PU\d/);
   });
 
   it('the Feed quick command moves relatively and hands absolute mode back too', async () => {
@@ -499,13 +501,13 @@ describe('buildCornerTour', () => {
   it('hpgl: PU/PA corner visits + centre PD;PU blade tap, returns home', () => {
     const out = buildCornerTour('hpgl', 100, 80);
     expect(out).toContain('IN;PU;PA;');
-    expect(out).toContain('PU400,400;');   // 10,10 mm in plotter units
-    expect(out).toContain('PU3600,400;');  // 90,10
-    expect(out).toContain('PU3600,2800;'); // 90,70
-    expect(out).toContain('PU400,2800;');  // 10,70
-    expect(out).toContain('PU2000,1600;'); // centre 50,40
+    expect(out).toContain('PU;PA400,400;');   // 10,10 mm in plotter units
+    expect(out).toContain('PU;PA3600,400;');  // 90,10
+    expect(out).toContain('PU;PA3600,2800;'); // 90,70
+    expect(out).toContain('PU;PA400,2800;');  // 10,70
+    expect(out).toContain('PU;PA2000,1600;'); // centre 50,40
     expect(out).toContain('PD;PU;');       // the visible centre tap
-    expect(out.endsWith('PU0,0;')).toBe(true);
+    expect(out.endsWith('PU;PA0,0;')).toBe(true);
     const lint = lintJob('hpgl', out);
     expect(lint.stats.statements).toBeGreaterThan(0);
   });

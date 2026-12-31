@@ -452,20 +452,25 @@ function dryRunHpgl(payload: string, o: DryRunOptions): string {
   const safe = payload
     .replace(HPGL_PEN_DOWN, 'PU')
     .replace(HPGL_PLOT, (_m, mnemonic: string, args: string) => penUpPlot(mnemonic, args))
+    // `PUx,y` lifts but does not travel on a Creation CT630 (hpglTravel in
+    // plotter.ts) — a dry run that stays put proves nothing, so every
+    // pen-up-with-coordinates becomes the two-statement form.
+    .replace(/^(\s*)PU(\s*[-+\d])/gim, '$1PU;PA$2')
     .replace(HPGL_EJECT, '');
   const lines = safe.split('\n');
   const bbox = cutBounds('hpgl', payload, o.unit);
-  let at = lines.findIndex(l => /^\s*PU\s*[-+\d]/i.test(l));
+  let at = lines.findIndex(l => /^\s*PU\s*(?:;\s*PA\s*)?[-+\d]/i.test(l));
   if (at < 0) at = Math.min(1, lines.length);
   const rect: string[] = [];
   if (bbox) {
     const U = (v: number) => Math.round(v * (o.unit === 'in' ? 1016 : 40));
+    const go = (x: number, y: number) => `PU;PA${x},${y};`;
     rect.push(
-      `PU${U(bbox.minX)},${U(bbox.minY)};`,
-      `PU${U(bbox.maxX)},${U(bbox.minY)};`,
-      `PU${U(bbox.maxX)},${U(bbox.maxY)};`,
-      `PU${U(bbox.minX)},${U(bbox.maxY)};`,
-      `PU${U(bbox.minX)},${U(bbox.minY)};`,
+      go(U(bbox.minX), U(bbox.minY)),
+      go(U(bbox.maxX), U(bbox.minY)),
+      go(U(bbox.maxX), U(bbox.maxY)),
+      go(U(bbox.minX), U(bbox.maxY)),
+      go(U(bbox.minX), U(bbox.minY)),
     );
   }
   return [...lines.slice(0, at), ...rect, ...lines.slice(at)].join('\n');

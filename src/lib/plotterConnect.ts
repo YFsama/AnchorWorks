@@ -100,18 +100,26 @@ export function suggestProfileForPort(port: Pick<NativeSerialPort, 'vid' | 'pid'
 const HPGL_UNITS_PER: Record<'mm' | 'in', number> = { mm: 40, in: 1016 };
 
 /**
- * The "does it move?" nudge: a short pen-up move along X and straight back,
- * ending exactly where it started. Three millimetres is plainly visible and
- * audible, and small enough that a carriage parked against an end stop
- * loses nothing that matters. Y is left alone on purpose — feeding media
- * and pulling it back is where cheap cutters mis-track. Ends with `PA;`:
- * the move is relative, and whatever the operator does next (a job, a
- * "move to coordinates") must not inherit the relative mode.
+ * The "does it move?" nudge: from the origin, three millimetres out along X
+ * and straight back to the origin. Three millimetres is plainly visible and
+ * audible, and small enough that a carriage parked against an end stop loses
+ * nothing that matters. Y is left alone on purpose — feeding media and
+ * pulling it back is where cheap cutters mis-track.
+ *
+ * Absolute and non-negative, `PU`/`PA` only. The obvious `PR120,0;PR-120,0;`
+ * has two ways to fail on the very boards this is for: some Chinese boards
+ * ignore `PR`, others reject negative coordinates (FlatCraft's HP-GL notes,
+ * London Hackspace / InkCut field reports) — the worst case being a head that
+ * moves out and never comes back, putting the next job 3 mm off. Every
+ * Artcut-class clone moves on `PA`. It starts at 0,0: the origin the operator
+ * just set, which is where the head is — so that first statement moves
+ * nothing in the normal flow, and shows where the machine thinks its origin
+ * is when none was set.
  */
 export function buildNudge(format: 'gcode' | 'hpgl', unit: 'mm' | 'in', mm = 3): string {
   if (format === 'hpgl') {
     const dist = Math.round((unit === 'mm' ? mm : mm / 25.4) * HPGL_UNITS_PER[unit]);
-    return `PU;PR${dist},0;PR-${dist},0;PA;`;
+    return `PU;PA0,0;PA${dist},0;PA0,0;`;
   }
   const dist = (unit === 'mm' ? mm : mm / 25.4).toFixed(2);
   const modal = unit === 'mm' ? 'G21' : 'G20';

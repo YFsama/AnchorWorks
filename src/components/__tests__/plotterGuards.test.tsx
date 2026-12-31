@@ -247,7 +247,7 @@ describe('PlotterDialog — Cut-first tabs', () => {
     expect(port.open.mock.calls[0][0]).toMatchObject({ baudRate: 9600 });
     const wire = port.text();
     expect(wire.startsWith('OH;')).toBe(true); // connecting asks one question — nothing that changes the machine
-    expect(wire).toMatch(/PU-?\d+,-?\d+;\nPD/); // …then the job
+    expect(wire).toMatch(/PU;PA-?\d+,-?\d+;\nPD/); // …then the job
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Sent to plotter'));
     expect(selectedTab(c)).toBe('plotter-tab-home');
     // A port that merely opened is amber, never green: the machine has not proved itself.
@@ -264,7 +264,7 @@ describe('PlotterDialog — Cut-first tabs', () => {
     expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('open');
 
     await clickAsync(c.querySelector('[data-testid="plotter-nudge"]')!, 60);
-    expect(port.text()).toContain('PU;PR120,0;PR-120,0;'); // 3 mm out and back, pen up
+    expect(port.text()).toContain('PU;PA0,0;PA120,0;PA0,0;'); // 3 mm out and back from the origin, pen up
     expect(c.querySelector('[data-testid="plotter-nudge-yes"]')).not.toBeNull();
 
     click(c.querySelector('[data-testid="plotter-nudge-yes"]')!);
@@ -347,7 +347,7 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
     expect(port.open.mock.calls[0][0]).toMatchObject({ baudRate: 9600, dataBits: 8, stopBits: 1 });
     const wire = port.text();
     expect(wire.startsWith('OH;')).toBe(true); // one question, then the job
-    expect(wire).toMatch(/PU-?\d+,-?\d+;\nPD/);
+    expect(wire).toMatch(/PU;PA-?\d+,-?\d+;\nPD/);
     expect(wire).not.toContain('NaN'); // no non-finite coordinates reach the machine
     expect(toast.success).toHaveBeenCalledWith(expect.stringContaining('Sent to plotter'));
     expect(toast.error).not.toHaveBeenCalled();
@@ -587,7 +587,7 @@ describe('PlotterDialog — Machine tab layout', () => {
     press(card.querySelector('button[aria-label="Set origin"]')!);
     expect(lastSent()).toBe('IP;');
     press(button(card, 'Home'));
-    expect(lastSent()).toBe('PA;PU0,0;');
+    expect(lastSent()).toBe('PA;PU;PA0,0;');
     press(button(card, 'Pen up'));
     expect(lastSent()).toBe('PU;');
     press(button(card, 'Blade tap'));
@@ -604,7 +604,7 @@ describe('PlotterDialog — Machine tab layout', () => {
     act(() => { setter.call(moveTo, '25,10'); moveTo.dispatchEvent(new Event('input', { bubbles: true })); });
     expect(button(card, 'Go').disabled).toBe(false);
     press(button(card, 'Go'));
-    expect(lastSent()).toBe('PA;PU1000,400;');
+    expect(lastSent()).toBe('PA;PU;PA1000,400;');
 
     // The footer's own Test cut is the same action as the card's (both present, both enabled).
     expect(footerButton(c, 'Test cut').disabled).toBe(false);

@@ -334,7 +334,8 @@ test.describe('plotter dialog workflow', () => {
     await expect.poll(async () => (await stub(page)).written, { timeout: 8_000 }).toMatch(/^OH;[\s\S]*PU/);
     const wire = (await stub(page)).written;
     // Job placement "at the blade": the first pen-down sits on the machine origin, not at the rect's page position.
-    const firstMove = /PU(-?\d+),(-?\d+);/.exec(wire)!;
+    // (Travels are `PU;PAx,y;` — the form every board moves on.)
+    const firstMove = /PU;PA(-?\d+),(-?\d+);/.exec(wire)!;
     expect(Math.abs(Number(firstMove[1]))).toBeLessThan(60); // ≤ 1.5 mm of plotter units
     expect(Math.abs(Number(firstMove[2]))).toBeLessThan(60);
     await expect(page.getByText(/Sent to plotter/).first()).toBeVisible({ timeout: 8_000 });
@@ -350,7 +351,7 @@ test.describe('plotter dialog workflow', () => {
     // The nudge goes out (3 mm out and back, pen up), the operator answers, the bar turns green.
     const before = (await stub(page)).written.length;
     await dialog.locator('[data-testid="plotter-nudge"]').click();
-    await expect.poll(async () => (await stub(page)).written.slice(before), { timeout: 5_000 }).toContain('PU;PR120,0;PR-120,0;PA;');
+    await expect.poll(async () => (await stub(page)).written.slice(before), { timeout: 5_000 }).toContain('PU;PA0,0;PA120,0;PA0,0;');
     await dialog.locator('[data-testid="plotter-nudge-yes"]').click();
     await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'verified');
     await expect(bar(dialog)).toContainText('Connected');

@@ -390,9 +390,9 @@ function seedPrefsMaterial(opts: Record<string, number>, materialId: string): vo
 function parseHpglCoords(payload: string): Array<[number, number]> {
   const pts: Array<[number, number]> = [];
   for (const line of payload.split('\n')) {
-    if (line === 'PU0,0;') continue;
-    if (!/^P[UD]-?\d/.test(line)) continue;
-    const nums = line.replace(/^P[UD]/, '').replace(/;$/, '').split(',').map(Number);
+    if (line === 'PU;PA0,0;') continue; // the footer park
+    if (!/^P[UD](;PA)?-?\d/.test(line)) continue;
+    const nums = line.replace(/^P[UD](;PA)?/, '').replace(/;$/, '').split(',').map(Number);
     for (let i = 0; i + 1 < nums.length; i += 2) pts.push([nums[i], nums[i + 1]]);
   }
   return pts;

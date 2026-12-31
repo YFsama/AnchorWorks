@@ -747,13 +747,13 @@ function hpglDialectHeader(opts: PlotterOptions, pageW: number, pageH: number): 
 function hpglDialectFooter(opts: PlotterOptions, pageW: number): string[] {
   const dialect = opts.dialect ?? 'bare';
   if (dialect === 'roland-camm') {
-    if (opts.ejectAfter === false) return ['PU0,0;'];
+    if (opts.ejectAfter === false) return [hpglTravel(0, 0)];
     // Park near top-right then page eject. The reference files use
     // x = pageW + ~200 (just past the geometry) which Roland treats as the
     // material advance position.
-    return [`PU${pageW + 200},200;`, '!PG;'];
+    return [hpglTravel(pageW + 200, 200), '!PG;'];
   }
-  return ['PU0,0;', 'SP0;'];
+  return [hpglTravel(0, 0), 'SP0;'];
 }
 
 /** ARMS registration block (GP-GL TB commands riding in the HP-GL stream).
@@ -775,6 +775,12 @@ function armsRegistrationBlock(arms: NonNullable<PlotterOptions['arms']>): strin
   ];
 }
 
+/** A pen-up travel to an absolute point, as two statements: `PU;` then
+ *  `PAx,y;`. HP-GL allows the shorter `PUx,y;` and Roland's own files use
+ *  it, but the Creation PCut CT630 lifts the pen on `PU x,y` and never
+ *  moves (InkCut #425) — every board takes the two-statement form. */
+export const hpglTravel = (x: number, y: number): string => `PU;PA${Math.round(x)},${Math.round(y)};`;
+
 /** Generate HPGL (HP-GL pen plotter language). Units = plotter units (~1016/inch). */
 export function generateHPGL(polylines: Polyline[], opts: PlotterOptions): string {
   if (opts.arms && (opts.dialect ?? 'bare') !== 'graphtec-fc') {
@@ -788,7 +794,7 @@ export function generateHPGL(polylines: Polyline[], opts: PlotterOptions): strin
   for (const pl of polylines) {
     if (pl.points.length < 2) continue;
     const [x0, y0] = pl.points[0];
-    parts.push(`PU${Math.round(x0 * unitsPerInput)},${Math.round(y0 * unitsPerInput)};`);
+    parts.push(hpglTravel(x0 * unitsPerInput, y0 * unitsPerInput));
     const rest = pl.points.slice(1).map(([x, y]) =>
       `${Math.round(x * unitsPerInput)},${Math.round(y * unitsPerInput)}`,
     ).join(',');
@@ -1040,7 +1046,7 @@ export function buildForceTest(
   for (let i = 0; i < count; i++) {
     const pts = placed[i].points;
     parts.push(`FS${forceAt(i)};`);
-    parts.push(`PU${U(pts[0][0])},${U(pts[0][1])};`);
+    parts.push(hpglTravel(pts[0][0] * unitsPerInput, pts[0][1] * unitsPerInput));
     parts.push(`PD${pts.slice(1).map(([x, y]) => `${U(x)},${U(y)}`).join(',')};`);
   }
   // Restore the operator's configured force so the next job isn't left at

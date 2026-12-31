@@ -273,13 +273,13 @@ describe('generateHPGL', () => {
     ];
     const out = generateHPGL(polylines, defaultPlotterOptions);
     // mm * 40 = HPGL units
-    expect(out).toMatch(/PU0,0;/);
+    expect(out).toMatch(/PU;PA0,0;/);
     expect(out).toMatch(/PD40,0,40,40;/);
   });
 
-  it('ends with PU0,0; and SP0;', () => {
+  it('ends with PU;PA0,0; and SP0;', () => {
     const out = generateHPGL([], defaultPlotterOptions);
-    expect(out).toMatch(/PU0,0;/);
+    expect(out).toMatch(/PU;PA0,0;/);
     expect(out).toMatch(/SP0;/);
   });
 
@@ -389,7 +389,7 @@ describe('dialect force/speed embedding + eject option', () => {
     expect(generateHPGL([], rolandOpts)).toMatch(/!PG;/);
     const nested = generateHPGL([], { ...rolandOpts, ejectAfter: false });
     expect(nested).not.toMatch(/!PG;/);
-    expect(nested).toMatch(/PU0,0;/);
+    expect(nested).toMatch(/PU;PA0,0;/);
   });
 });
 
@@ -494,9 +494,9 @@ describe('ARMS registration (Graphtec)', () => {
     ].join('\n');
     expect(out.startsWith(prefix)).toBe(true);
     // Graphtec footer is a plain park (no !PG eject) — TB0 is the last word.
-    expect(out.endsWith('PU0,0;\nSP0;\nTB0\x03')).toBe(true);
+    expect(out.endsWith('PU;PA0,0;\nSP0;\nTB0\x03')).toBe(true);
     // Geometry still rides between the two.
-    expect(out).toMatch(/PU0,\d+;/);
+    expect(out).toMatch(/PU;PA0,\d+;/);
     expect(out).toMatch(/PD[^;]+;/);
   });
 
@@ -576,9 +576,9 @@ describe('kiss/perf cut ordering', () => {
   const rankOf = (x: number) => (x <= 400 ? 2 : x <= 1200 ? 0 : x <= 2000 ? 1 : 0);
   const puOrder = (out: string): number[] =>
     out.split('\n')
-      .filter((l) => /^PU-?\d+,-?\d+;$/.test(l))
-      .slice(0, -1) // drop the footer park PU0,0;
-      .map((l) => Number(l.slice(2).split(',')[0]));
+      .filter((l) => /^PU;PA-?\d+,-?\d+;$/.test(l))
+      .slice(0, -1) // drop the footer park PU;PA0,0;
+      .map((l) => Number(l.slice(5).split(',')[0]));
 
   it('groups through-cuts first, kiss, then perf (stable within groups)', () => {
     const out = buildPlotterOutput('hpgl', { ...defaultPlotterOptions, optimize: false }, cuts);
@@ -720,9 +720,9 @@ describe('drift compensation at the plotter output seam', () => {
   const baseOpts = { ...defaultPlotterOptions, optimize: false, originBottomLeft: false, placement: 'page' as const };
   const puStarts = (out: string): Array<[number, number]> =>
     out.split('\n')
-      .filter((l) => /^PU-?\d+(\.\d+)?,-?\d+(\.\d+)?;$/.test(l))
+      .filter((l) => /^PU;PA-?\d+(\.\d+)?,-?\d+(\.\d+)?;$/.test(l))
       .slice(0, -1) // footer park
-      .map((l) => l.slice(2).replace(';', '').split(',').map(Number) as [number, number]);
+      .map((l) => l.slice(5).replace(';', '').split(',').map(Number) as [number, number]);
 
   it('leaves coordinates untouched without a drift block', () => {
     const out = buildPlotterOutput('hpgl', baseOpts, [topSquare, bottomSquare, bottomRegmark]);
@@ -766,9 +766,9 @@ describe('drift compensation — default origin flip + prefs round-trip + canvas
   const bottomSquare = { points: [[10, 100], [20, 100], [20, 90], [10, 90]] as Array<[number, number]>, closed: true, kind: 'manual' };
   const puStarts = (out: string): Array<[number, number]> =>
     out.split('\n')
-      .filter((l) => /^PU-?\d+(\.\d+)?,-?\d+(\.\d+)?;$/.test(l))
+      .filter((l) => /^PU;PA-?\d+(\.\d+)?,-?\d+(\.\d+)?;$/.test(l))
       .slice(0, -1)
-      .map((l) => l.slice(2).replace(';', '').split(',').map(Number) as [number, number]);
+      .map((l) => l.slice(5).replace(';', '').split(',').map(Number) as [number, number]);
   const drift = { topDxMm: 0, topDyMm: 0, bottomDxMm: 1, bottomDyMm: 0.5 };
 
   it('keeps the physical compensation direction under the default originBottomLeft flip', () => {
@@ -873,22 +873,22 @@ describe('placement — where the job sits relative to the machine origin', () =
   const rect: { points: Array<[number, number]>; closed: boolean; kind: string } = { points: [[30, 50], [80, 50], [80, 20], [30, 20], [30, 50]], closed: true, kind: 'manual' };
   const starts = (out: string): Array<[number, number]> =>
     out.split('\n')
-      .filter(l => /^PU-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?;$/.test(l))
+      .filter(l => /^PU;PA-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?;$/.test(l))
       .slice(0, -1) // footer park
-      .map(l => l.slice(2, -1).split(',').map(Number) as [number, number]);
+      .map(l => l.slice(5, -1).split(',').map(Number) as [number, number]);
   const base = { ...defaultPlotterOptions, optimize: false, overcutMm: 0 };
 
   it("default 'job': the job's lower-left corner IS the origin (bottom-left origin, Y up)", () => {
     const out = buildPlotterOutput('hpgl', base, [rect]);
     // doc (30,50) is the rectangle's top-left on the page = its lower-left with Y up.
     expect(starts(out)).toEqual([[0, 0]]);
-    expect(out).toContain('PU0,0;\nPD2000,0,2000,1200,0,1200,0,0;');
+    expect(out).toContain('PU;PA0,0;\nPD2000,0,2000,1200,0,1200,0,0;');
   });
 
   it("'job' with a top-left origin puts the job's UPPER-left at the origin, Y down", () => {
     const out = buildPlotterOutput('hpgl', { ...base, originBottomLeft: false }, [rect]);
     expect(starts(out)).toEqual([[0, 1200]]); // (30,50) − (30,20) = (0, 30 mm)
-    expect(out).toContain('PU0,1200;\nPD2000,1200,2000,0,0,0,0,1200;');
+    expect(out).toContain('PU;PA0,1200;\nPD2000,1200,2000,0,0,0,0,1200;');
   });
 
   it("'job' no longer depends on the page height — the old trap", () => {
@@ -929,15 +929,15 @@ describe('copies', () => {
   const base = { ...defaultPlotterOptions, optimize: false, overcutMm: 0 };
   const starts = (out: string): Array<[number, number]> =>
     out.split('\n')
-      .filter(l => /^PU-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?;$/.test(l))
+      .filter(l => /^PU;PA-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?;$/.test(l))
       .slice(0, -1)
-      .map(l => l.slice(2, -1).split(',').map(Number) as [number, number]);
+      .map(l => l.slice(5, -1).split(',').map(Number) as [number, number]);
 
   it('three copies in a row, 5 mm apart, each cut complete before the next', () => {
     const out = buildPlotterOutput('hpgl', { ...base, copies: 3, copyGapUnits: 5 }, [square]);
     // The square's first point is its top edge on the page = its upper edge with Y up.
     expect(starts(out)).toEqual([[0, 200], [600, 200], [1200, 200]]); // 10 + 5 = 15 mm pitch
-    expect(out).toContain('PU600,200;\nPD1000,200,1000,0,600,0,600,200;');
+    expect(out).toContain('PU;PA600,200;\nPD1000,200,1000,0,600,0,600,200;');
   });
 
   it('one copy (the default) is byte-identical to no copies option at all', () => {

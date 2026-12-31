@@ -391,11 +391,11 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     expect(job).not.toMatch(/(?<![A-Za-z])IN;/);
     expect(wire.indexOf('SP0;')).toBeGreaterThan(wire.indexOf('OH;')); // prime first, job after
     // Baselines run from the origin to +100 mm on both axes (40 plotter units / mm).
-    expect(job).toContain('PU0,0;\nPD4000,0;');
-    expect(job).toContain('PU0,0;\nPD0,4000;');
+    expect(job).toContain('PU;PA0,0;\nPD4000,0;');
+    expect(job).toContain('PU;PA0,0;\nPD0,4000;');
     // A tick every 10 mm: 10 per axis, 5 mm long (200 units), 8 mm (320) at 50 and 100.
-    const xTicks = [...job.matchAll(/PU(\d+),0;\nPD\1,(200|320);/g)];
-    const yTicks = [...job.matchAll(/PU0,(\d+);\nPD(200|320),\1;/g)];
+    const xTicks = [...job.matchAll(/PU;PA(\d+),0;\nPD\1,(200|320);/g)];
+    const yTicks = [...job.matchAll(/PU;PA0,(\d+);\nPD(200|320),\1;/g)];
     expect(xTicks.map((m) => Number(m[1]) / 40)).toEqual([10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
     expect(yTicks.map((m) => Number(m[1]) / 40)).toEqual([10, 20, 30, 40, 50, 60, 70, 80, 90, 100]);
     expect(xTicks.map((m) => m[2])).toEqual(['200', '200', '200', '200', '320', '200', '200', '200', '200', '320']);

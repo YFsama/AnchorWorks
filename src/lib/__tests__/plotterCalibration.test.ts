@@ -46,21 +46,26 @@ const pathLength = (p: CalPoly) => {
   return s;
 };
 
-/** HP-GL → pen-down polylines in MACHINE mm (plotter units ÷ 40), in cut order. */
+/** HP-GL → pen-down polylines in MACHINE mm (plotter units ÷ 40), in cut order.
+ *  Travels are `PU;PAx,y;` — the two-statement form every board moves on —
+ *  so `PA` has to move the pen like `PU x,y` did. */
 function parseHpgl(code: string): CalPoly[] {
   const out: CalPoly[] = [];
   let pos: [number, number] = [0, 0];
+  let down = false;
   let cur: CalPoly | null = null;
   for (const raw of code.split(';')) {
     const m = /^([A-Za-z]{2})([-\d.,]*)$/.exec(raw.trim());
     if (!m) continue;
     const mn = m[1].toUpperCase();
-    if (mn !== 'PU' && mn !== 'PD') continue;
+    if (mn === 'PU') down = false;
+    else if (mn === 'PD') down = true;
+    else if (mn !== 'PA') continue;
     const nums = m[2] ? m[2].split(',').map(Number) : [];
     if (mn === 'PU' && cur) { out.push(cur); cur = null; } // the pen lifts where it is
     for (let k = 0; k + 1 < nums.length; k += 2) {
       const pt: [number, number] = [nums[k] / 40, nums[k + 1] / 40];
-      if (mn === 'PD') {
+      if (down) {
         // The pen drops at the current position, then travels to the listed points.
         if (!cur) cur = { closed: true, points: [[...pos], pt] };
         else cur.points.push(pt);
@@ -487,12 +492,13 @@ describe('dry run', () => {
   it('HP-GL: first travels the job bounding rectangle, then the very same points in the very same order', () => {
     const payload = job('hpgl', TL);
     const out = buildDryRun('hpgl', payload, dry);
-    expect(out).toContain('PU400,400;\nPU2400,400;\nPU2400,1600;\nPU400,1600;\nPU400,400;');
-    const coords = (code: string) => code.split(';').map(s => s.trim()).filter(s => /^P[UD][-\d]/.test(s)).map(s => s.replace(/^P[UD]/, ''));
+    expect(out).toContain('PU;PA400,400;\nPU;PA2400,400;\nPU;PA2400,1600;\nPU;PA400,1600;\nPU;PA400,400;');
+    // One statement per line; a travel is `PU;PAx,y;` (the semicolon inside it rules out a split on `;`).
+    const coords = (code: string) => code.split('\n').map(s => s.trim()).filter(s => /^P[UD](;PA)?[-\d]/.test(s)).map(s => s.replace(/^P[UD](;PA)?/, '').replace(/;$/, ''));
     expect(coords(out).slice(5)).toEqual(coords(payload));
     // The rectangle sits after the header, before the first geometry statement.
     const lines = out.split('\n');
-    expect(lines.indexOf('PU400,400;')).toBe(2);
+    expect(lines.indexOf('PU;PA400,400;')).toBe(2);
   });
 
   it('HP-GL: drops the Roland sheet eject so the origin survives for the real cut', () => {
@@ -519,7 +525,7 @@ describe('dry run', () => {
     const out = buildDryRun('hpgl', payload, dry);
     expect(out).not.toMatch(/(^|[;\n\s])PD(?=[\s\d;,])/);
     // doc y 10..40 → machine y 210 − y = 200..170; mirrored about the job's own x centre.
-    expect(out).toContain('PU400,6800;\nPU2400,6800;\nPU2400,8000;\nPU400,8000;\nPU400,6800;');
+    expect(out).toContain('PU;PA400,6800;\nPU;PA2400,6800;\nPU;PA2400,8000;\nPU;PA400,8000;\nPU;PA400,6800;');
   });
 });
 

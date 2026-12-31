@@ -75,11 +75,14 @@ export function buildSetOrigin(format: OutputFormat): string {
 /** Absolute move with the pen up — "go to X,Y" for positioning checks,
  *  plus the classic "return to origin" (0,0). HP-GL says `PA;` first: a job
  *  header would, and anything else that went before (a machine left in `PR`
- *  by another program) must not turn this into a relative move. */
+ *  by another program) must not turn this into a relative move. The move
+ *  itself is `PU;` then `PAx,y;` — the one form every board moves on (see
+ *  `hpglTravel` in plotter.ts: `PUx,y` alone lifts but does not travel on a
+ *  Creation CT630). */
 export function buildMoveTo(format: OutputFormat, x: number, y: number, unit: 'mm' | 'in', feedMmMin = 3000): string {
   if (format === 'hpgl') {
     const per = unit === 'mm' ? 40 : 1016;
-    return `PA;PU${Math.round(x * per)},${Math.round(y * per)};`;
+    return `PA;PU;PA${Math.round(x * per)},${Math.round(y * per)};`;
   }
   const modal = unit === 'mm' ? 'G21' : 'G20';
   const digits = unit === 'mm' ? 2 : 3;
@@ -106,12 +109,13 @@ export function buildCornerTour(format: OutputFormat, w = 100, h = 100, feedMmMi
   const y1 = Math.max(m + 1, h - m);
   if (format === 'hpgl') {
     const U = (v: number) => Math.round(v * 40); // plotter units (mm)
+    const go = (x: number, y: number) => `PU;PA${x},${y};`;
     return [
       'IN;PU;PA;',
-      `PU${U(m)},${U(m)};`, `PU${U(x1)},${U(m)};`, `PU${U(x1)},${U(y1)};`, `PU${U(m)},${U(y1)};`,
-      `PU${U(w / 2)},${U(h / 2)};`,
+      go(U(m), U(m)), go(U(x1), U(m)), go(U(x1), U(y1)), go(U(m), U(y1)),
+      go(U(w / 2), U(h / 2)),
       'PD;PU;', // centre blade tap — the visible anchor point
-      'PU0,0;',
+      go(0, 0),
     ].join('');
   }
   const cx = (w / 2).toFixed(2);
