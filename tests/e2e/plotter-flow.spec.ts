@@ -354,11 +354,13 @@ test.describe('plotter dialog workflow', () => {
     // The card sits between the connection card and the diagnostics card.
     const order = await dialog.locator('[data-plotter-pane="machine"]').evaluate((pane) => Array.from(pane.querySelectorAll('[data-plotter-card]')).map((el) => el.getAttribute('data-plotter-card')));
     expect(order).toEqual(['connect', 'jog', 'diagnostics']);
-    // Jogging from the pad sends machine text over the (fake) port.
+    // Jogging from the pad sends machine text over the (fake) port. The
+    // connect-time page query (`OH;`) may still be in flight on a slow
+    // machine, so it is allowed ahead of the jog itself.
     const before = (await stub(page)).written.length;
     await jog.getByRole('button', { name: 'Move up', exact: true }).click();
     await expect.poll(async () => ((await stub(page)).written.length - before), { timeout: 5_000 }).toBeGreaterThan(0);
-    expect((await stub(page)).written.slice(before)).toMatch(/^PU;PR0,\d+;/);
+    expect((await stub(page)).written.slice(before)).toMatch(/^(OH;)*PU;PR0,\d+;/);
     await shot(page, dialog, 'machine-connected-jog');
 
     // Diagnostics are still collapsed until asked for.
