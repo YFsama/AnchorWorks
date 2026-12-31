@@ -4,6 +4,51 @@ All notable changes to Anchorworks are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/), and the
 project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed — desktop upgraders kept seeing the old UI
+
+- **The desktop shell no longer registers the PWA service worker**
+  (`src/main.tsx` — browser builds only). Up to 0.21.0 the desktop bundle
+  registered it too, and a service worker outlives an app upgrade: WebView2
+  keeps it in its profile, where it goes on serving the previous version's
+  precached shell. That is why a 0.21.0 installed over an older version
+  started with the old UI and no printer tools, while a fresh profile (and
+  the web app) showed everything.
+- **Stale worker leftovers are removed on startup**
+  (`purge_stale_webview_caches` in `src-tauri/src/lib.rs`, Windows): a plugin
+  hook registered right after the single-instance plugin — so it runs only in
+  the primary instance and before any webview exists — deletes
+  `Service Worker` under
+  `%LOCALAPPDATA%\ai.rbq.anchorworks\EBWebView\Default` on every launch, and
+  `Cache` / `Code Cache` when the app version changed. `Local Storage` and
+  `IndexedDB` (settings, autosave, the printer readings) are never touched.
+- **Build id everywhere a version is shown**: the About dialog, the debug
+  panel, the print diagnostics report and the error report carry the git
+  short hash the bundle was built from (`0.21.1 (d95d511)`, `+` when the tree
+  was dirty). Two bundles can share a version number — the 0.21.0 installer
+  built from the plotter worktree does not contain the printer tools — and
+  this tells them apart. `src/lib/buildInfo.ts`.
+
+### Changed — printer status tool
+
+- **Opens on the default printer.** With nothing picked yet, the chip and the
+  dialog focus the Windows default paper queue (document printers such as
+  Print to PDF / OneNote / fax yield to paper queues), else the first paper
+  queue, and only on a machine without printers the virtual demo queue. A
+  queue that was removed gives way to the default as well. The focused queue
+  is remembered for the next start (`defaultFocusPrinter`,
+  `WatchedPoll.focus` in `src/lib/printerStatus.ts`).
+- **The dialog's printer strip wraps** instead of scrolling sideways, so
+  every installed queue stays visible at once.
+- **Self-test wording:** jobs waiting behind an offline or paused queue are
+  reported as *"N jobs waiting — the queue is Offline."* (fail) rather than
+  "all moving".
+- **No double warning:** an offline queue explains its own silence, so
+  `diagnose()` no longer adds "no reply" on top of the offline issue.
+- The chip polls through one sequence-guarded request — a pick's immediate
+  re-read can no longer be overtaken by the timer's older result.
+
 ## [0.21.0] — 2026-12-31
 
 ### Added — printer status tool (2026-12)

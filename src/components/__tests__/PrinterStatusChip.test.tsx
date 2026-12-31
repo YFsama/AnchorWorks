@@ -5,9 +5,9 @@ import { PrinterStatusChip, CHIP_POLL_MS } from '../PrinterStatusChip';
 import { useEditor } from '../../store/editor';
 import {
   consumePendingPrinterStatusTab, getPrinterSnapshot, pollPrinterStatus, rememberPrinterSnapshot, setPrinterSnapshot, toCachedSnapshot,
-  type PrinterSnapshot, type WatchedPoll,
+  type PrinterSnapshot, type StatusPrinterList, type WatchedPoll,
 } from '../../lib/printerStatus';
-import { getVirtualPrinter, resetVirtualPrinter, VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, type PrinterSimScenario } from '../../lib/printerSimulator';
+import { getVirtualPrinter, resetVirtualPrinter, virtualPrinterRows, VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, type PrinterSimScenario } from '../../lib/printerSimulator';
 
 /**
  * The status-bar printer chip (the monitor itself is covered by the
@@ -94,7 +94,7 @@ afterEach(() => {
 
 describe('PrinterStatusChip', () => {
   it('has no data when no queue exists and points at the tool', async () => {
-    watcher.poll = async () => ({ list: { printers: [], error: '' }, snapshots: [] });
+    watcher.poll = async () => ({ list: { printers: [], error: '' }, focus: '', snapshots: [] });
     const c = await mount();
     await settle();
     const chip = c.querySelector('[data-printer-chip]')!;
@@ -237,6 +237,28 @@ describe('PrinterStatusChip', () => {
     expect(row.getAttribute('data-printer-option-health')).toBe('warn');
     expect(row.textContent).toContain('Virtual printer 2 (demo)');
     expect(row.getAttribute('data-printer-option-alerts')).toBe('1');
+  });
+
+  it('a cold start with nothing picked focuses the default paper queue, not the demo printer', async () => {
+    // PDF is the Windows default but prints to a file; the LaserJet is the first paper queue.
+    const list: StatusPrinterList = { error: '', printers: [
+      ...virtualPrinterRows(),
+      { name: 'Microsoft Print to PDF', port: 'PORTPROMPT:', driver: 'Microsoft Print To PDF', isDefault: true, isNetwork: false, status: 'idle', isEpson: false },
+      { name: 'HP LaserJet', port: 'USB001', driver: 'HP Universal', isDefault: false, isNetwork: false, status: 'idle', isEpson: false },
+    ] };
+    watcher.poll = async () => {
+      const actual = await import('../../lib/printerStatus');
+      const focus = actual.defaultFocusPrinter(list);
+      return { list, focus, snapshots: await Promise.all([focus, ...list.printers.map(p => p.name)].map(n => actual.pollSpoolerTier(n, Date.now(), list))) };
+    };
+    const c = await mount();
+    await settle();
+    const chip = c.querySelector('[data-printer-chip]')!;
+    expect(chip.querySelector('button')!.textContent).toContain('HP LaserJet');
+    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +3');
+    expect(getPrinterSnapshot()!.printer).toBe('HP LaserJet');
+    // The focus is remembered, so the next cold start opens on it.
+    expect(JSON.parse(localStorage.getItem('vector.printer.status.prefs')!).printer).toBe('HP LaserJet');
   });
 
   it('carries the last cached reading over a cold start, and the first poll keeps it', async () => {

@@ -177,6 +177,53 @@ fn fs_read_path(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| e.to_string())
 }
 
+/// Stale web-shell recovery for the Windows WebView2 profile.
+///
+/// The frontend is also a PWA and, up to 0.21.0, registered its service
+/// worker inside the desktop shell too. A service worker outlives an app
+/// upgrade: WebView2 keeps it under `<app data>/EBWebView/Default/Service
+/// Worker`, where it goes on serving the previous version's precached shell —
+/// the new executable starts and the user still sees the old UI. The web side
+/// no longer registers the worker under Tauri (`src/main.tsx`); this removes
+/// what earlier builds left behind so the first launch of a fixed build loads
+/// its own assets. `Service Worker` goes unconditionally (the shell has no
+/// legitimate use for one); the HTTP / code caches are dropped only when the
+/// app version changed, since they are harmless within a version.
+/// `Local Storage` / `IndexedDB` are never touched.
+///
+/// Runs as a plugin `setup` hook registered right after the single-instance
+/// plugin: plugin hooks execute in `Builder::build` — after a secondary
+/// instance has already exited, and before any webview (so before any WebView2
+/// process) exists, which leaves the profile to us alone with nothing locked.
+#[cfg(windows)]
+fn purge_stale_webview_caches(app: &tauri::AppHandle) {
+    let Ok(data) = app.path().app_local_data_dir() else {
+        return;
+    };
+    let profile = data.join("EBWebView").join("Default");
+    let marker = data.join("webview-cache-version");
+    let version = env!("CARGO_PKG_VERSION");
+    let same_version = std::fs::read_to_string(&marker).is_ok_and(|v| v.trim() == version);
+
+    let mut dirs = vec!["Service Worker"];
+    if !same_version {
+        dirs.extend(["Cache", "Code Cache"]);
+    }
+    let clean = dirs
+        .iter()
+        .all(|dir| match std::fs::remove_dir_all(profile.join(dir)) {
+            Ok(()) => true,
+            Err(e) => e.kind() == ErrorKind::NotFound,
+        });
+    // Only remember the version once nothing was left behind: a file still
+    // held by a WebView2 process shutting down after an update makes the
+    // next launch retry instead of keeping the stale cache for good.
+    if clean && !same_version {
+        let _ = std::fs::create_dir_all(&data);
+        let _ = std::fs::write(&marker, version);
+    }
+}
+
 #[tauri::command]
 async fn fs_open_project<R: Runtime>(
     app: tauri::AppHandle<R>,
@@ -471,6 +518,21 @@ pub fn run() {
                 let _ = window.set_focus();
             }
         }));
+    }
+
+    // Stale web-shell recovery — see `purge_stale_webview_caches`. Must stay
+    // right after the single-instance plugin (which is what keeps it from
+    // running in a secondary launch) and before the windows are built.
+    #[cfg(windows)]
+    {
+        builder = builder.plugin(
+            tauri::plugin::Builder::new("webview-cache-purge")
+                .setup(|app: &tauri::AppHandle, _: tauri::plugin::PluginApi<tauri::Wry, ()>| {
+                    purge_stale_webview_caches(app);
+                    Ok(())
+                })
+                .build(),
+        );
     }
 
     builder

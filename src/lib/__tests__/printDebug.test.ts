@@ -180,6 +180,15 @@ describe('runPrintSelfTest', () => {
     expect(steps.find(s => s.label === 'Queue')).toMatchObject({ status: 'info', detail: '1 job in the queue, all moving.' });
   });
 
+  it('jobs behind an offline or paused queue wait on the queue — they are not moving', async () => {
+    const job = { id: 9, document: 'now', user: '', machine: '', dataType: 'RAW', status: 0, statusText: '', position: 1, totalPages: 1, pagesPrinted: 0, submittedMs: Date.now() };
+    const flags = (status: number, jobCount: number) => async () => ({ name: 'EPSON ET-2800 Series', port: 'USB003', driver: 'EPSON', status, attributes: 0, jobCount, averagePpm: 0 });
+    const offline = await runPrintSelfTest(deps({ virtual: false, shell: 'tauri', spoolerJobs: async () => [job], spoolerStatus: flags(PRINTER_STATUS_BITS.OFFLINE, 1) }));
+    expect(offline.find(s => s.label === 'Queue')).toMatchObject({ status: 'fail', detail: '1 job waiting — the queue is Offline.' });
+    const paused = await runPrintSelfTest(deps({ virtual: false, shell: 'tauri', spoolerJobs: async () => [job, { ...job, id: 10 }], spoolerStatus: flags(PRINTER_STATUS_BITS.PAUSED, 2) }));
+    expect(paused.find(s => s.label === 'Queue')).toMatchObject({ status: 'fail', detail: '2 jobs waiting — the queue is Paused.' });
+  });
+
   it('prints a test page through the shared pipeline only when asked', () => {
     expect(printHtmlDocument).not.toHaveBeenCalled();
     printTestPage('ruler');

@@ -50,7 +50,7 @@ import {
 } from '../lib/printerSimulator';
 import {
   AUTO_REFRESH_CHOICES, buildPrinterOverview, buildPrinterStatusReport, cancelSpoolerJob, clearSpoolerJobs, configureSpoolerQueue,
-  consumePendingPrinterStatusTab, getPrinterSnapshot, listStatusPrinters, loadPrinterStatusPrefs,
+  consumePendingPrinterStatusTab, defaultFocusPrinter, getPrinterSnapshot, listStatusPrinters, loadPrinterStatusPrefs,
   pollAllSpoolerTier, pollPrinterStatus, readSpoolerJobs, readSpoolerStatus, rememberPrinterSnapshot, savePrinterStatusPrefs,
   setPrinterSnapshot, shellKind, subscribePrinterSnapshots,
   type PrinterSnapshot, type PrinterStatusTab, type SpoolerJob, type SpoolerPrinterStatus, type StatusLogFn, type StatusPrinterList,
@@ -138,7 +138,8 @@ export default function PrinterStatusDialog() {
   const applyList = useCallback((list: StatusPrinterList) => {
     setPrinters(list.printers);
     setListError(list.error);
-    setPrinter(prev => (list.printers.some(p => p.name === prev) ? prev : (list.printers[0]?.name ?? '')));
+    // Nothing picked (or the pick is gone): the default printer, not whatever the list starts with.
+    setPrinter(prev => (prev && list.printers.some(p => p.name === prev) ? prev : defaultFocusPrinter(list)));
   }, []);
 
   // The list settles asynchronously; the setState calls sit in the .then
@@ -622,7 +623,8 @@ export default function PrinterStatusDialog() {
         {/* Printer strip — one card per installed queue, a click moves the whole dialog to it */}
         {overview.length > 1 && (
           <div className="px-4 py-1.5 border-b border-border bg-panel2/20 shrink-0" data-printer-strip>
-            <div role="radiogroup" aria-label={t('Printers')} className="flex gap-1.5 overflow-x-auto">
+            {/* Cards wrap: every queue stays visible without a horizontal scroll, however many are installed. */}
+            <div role="radiogroup" aria-label={t('Printers')} className="flex flex-wrap gap-1 max-h-28 overflow-y-auto">
               {overview.map(row => {
                 const active = row.printer === printer;
                 return (

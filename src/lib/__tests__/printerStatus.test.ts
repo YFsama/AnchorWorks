@@ -1,13 +1,13 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   pollPrinterStatus, pollSpoolerTier, pollAllSpoolerTier, pollWatchedSpoolerTier, mergeSpoolerIntoSnapshot, getPrinterSnapshot, setPrinterSnapshot, rememberPrinterSnapshot,
   listPrinterSnapshots, subscribePrinterSnapshot, subscribePrinterSnapshots, loadPrinterStatusPrefs, savePrinterStatusPrefs,
   loadCachedSnapshot, loadCachedSnapshots, latestCachedSnapshot, toCachedSnapshot, buildPrinterOverview, worstHealth, healthFromCoarse, MAX_WATCHED_PRINTERS,
-  buildPrinterStatusReport, listStatusPrinters, configureSpoolerQueue, clearSpoolerJobs, cancelSpoolerJob,
+  buildPrinterStatusReport, listStatusPrinters, configureSpoolerQueue, clearSpoolerJobs, cancelSpoolerJob, defaultFocusPrinter, isDocumentPrinter,
   readSpoolerJobs, shellKind, AUTO_REFRESH_CHOICES,
   type PrinterSnapshot,
 } from '../printerStatus';
-import { getVirtualPrinter, resetVirtualPrinter, VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_MODEL } from '../printerSimulator';
+import { getVirtualPrinter, resetVirtualPrinter, virtualPrinterRows, VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_MODEL } from '../printerSimulator';
 import { PRINTER_STATUS_BITS, PRINTER_ATTRIBUTE_BITS } from '../printerErrors';
 
 beforeEach(() => {
@@ -58,7 +58,8 @@ describe('pollPrinterStatus against the virtual printer', () => {
     ['cover-open', 'error', ['epson-st2.cover-open', 'spooler.error']],
     ['printing', 'ok', ['spooler.printing']],
     ['paused', 'error', ['spooler-job.blocked', 'spooler.paused']],
-    ['offline', 'offline', ['spooler-job.offline', 'spooler.offline', 'app.no-reply']],
+    // An offline queue explains its own silence: no second "no reply" warning on top.
+    ['offline', 'offline', ['spooler-job.offline', 'spooler.offline']],
     ['use-printer-offline', 'offline', ['spooler-job.offline', 'spooler.work-offline']],
     ['stuck-job', 'warn', ['spooler-job.stuck']],
   ] as const)('scenario %s → health %s', async (scenario, health, ids) => {
@@ -204,14 +205,57 @@ describe('several printers at once', () => {
   });
 
   it('pollWatchedSpoolerTier reads the selected queue first, then every other one, off one list', async () => {
-    const { list, snapshots } = await pollWatchedSpoolerTier(VIRTUAL_PRINTER_2_ID, 9);
-    expect(list.printers.map(p => p.name)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
-    expect(snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID]);
-    expect(snapshots.every(s => s.at === 9 && !s.queried)).toBe(true);
-    // Nothing selected: the list's own order stands.
-    expect((await pollWatchedSpoolerTier('', 9)).snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
-    // A queue the list no longer has is still read first, so its error is reported rather than hidden.
-    expect((await pollWatchedSpoolerTier('EPSON ET-2800 Series', 9)).snapshots.map(s => s.printer)).toEqual(['EPSON ET-2800 Series', VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
+    const picked = await pollWatchedSpoolerTier(VIRTUAL_PRINTER_2_ID, 9);
+    expect(picked.list.printers.map(p => p.name)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
+    expect(picked.focus).toBe(VIRTUAL_PRINTER_2_ID);
+    expect(picked.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID]);
+    expect(picked.snapshots.every(s => s.at === 9 && !s.queried)).toBe(true);
+    // Nothing selected: the default focus leads — here the demo printer, the only queue there is.
+    const none = await pollWatchedSpoolerTier('', 9);
+    expect(none.focus).toBe(VIRTUAL_PRINTER_ID);
+    expect(none.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
+    // A queue the list no longer has is still read, so its error is reported rather than hidden —
+    // but it gives way to the default focus.
+    const gone = await pollWatchedSpoolerTier('EPSON ET-2800 Series', 9);
+    expect(gone.focus).toBe(VIRTUAL_PRINTER_ID);
+    expect(gone.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_ID, 'EPSON ET-2800 Series', VIRTUAL_PRINTER_2_ID]);
+  });
+
+  it('defaultFocusPrinter prefers paper queues, the Windows default among them', () => {
+    const row = (name: string, isDefault = false, port = 'USB001', driver = 'Driver') =>
+      ({ name, port, driver, isDefault, isNetwork: false, status: 'idle', isEpson: false });
+    const queues = [
+      ...virtualPrinterRows(),
+      row('Microsoft Print to PDF', true, 'PORTPROMPT:', 'Microsoft Print To PDF'),
+      row('OneNote', false, 'PORTPROMPT:', 'OneNote'),
+      row('HP LaserJet', false, '192.168.1.4', 'HP Universal'),
+      row('Epson L3250', false, '192.168.1.5', 'EPSON'),
+    ];
+    // PDF is the Windows default but prints to a file: the first paper queue wins.
+    expect(defaultFocusPrinter({ printers: queues })).toBe('HP LaserJet');
+    // A paper queue that is the default leads the other paper queues.
+    queues[5]!.isDefault = true;
+    expect(defaultFocusPrinter({ printers: queues })).toBe('Epson L3250');
+    // Only document printers installed: the default one, else the first.
+    expect(defaultFocusPrinter({ printers: queues.slice(0, 4) })).toBe('Microsoft Print to PDF');
+    // No printer at all: the demo queue.
+    expect(defaultFocusPrinter({ printers: virtualPrinterRows() })).toBe(VIRTUAL_PRINTER_ID);
+    expect(defaultFocusPrinter({ printers: [] })).toBe('');
+    expect(isDocumentPrinter(row('Fax', false, 'SHRFAX:', 'Fax'))).toBe(true);
+    expect(isDocumentPrinter(row('EPSON L3250 Series'))).toBe(false);
+  });
+
+  it('publishing a snapshot remembers the printer as the pick', async () => {
+    setPrinterSnapshot(null);
+    expect(loadPrinterStatusPrefs().printer).toBeUndefined();
+    const s = await pollPrinterStatus({ ...V, now: 7_000 });
+    setPrinterSnapshot(s);
+    expect(loadPrinterStatusPrefs().printer).toBe(VIRTUAL_PRINTER_ID);
+    // The same pick again does not rewrite the prefs on every tick (the per-printer cache may).
+    const writes = vi.spyOn(Storage.prototype, 'setItem');
+    setPrinterSnapshot({ ...s, at: s.at + 15_000 });
+    expect(writes.mock.calls.map(c => c[0])).not.toContain('vector.printer.status.prefs');
+    writes.mockRestore();
   });
 
   it('builds one overview line per queue, from a reading where there is one and from the coarse word otherwise', async () => {

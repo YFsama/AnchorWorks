@@ -472,11 +472,15 @@ export function listPrinterSnapshots(): PrinterSnapshot[] {
   return [...snapshots.values()];
 }
 
-/** Publish the selected printer's reading (null clears everything). */
+/** Publish the selected printer's reading (null clears everything). The
+ *  selected printer is remembered as the pick, so a cold start (chip and
+ *  dialog) opens on it rather than on whatever the list happens to start with. */
 export function setPrinterSnapshot(s: PrinterSnapshot | null): void {
   current = s;
-  if (s) rememberPrinterSnapshot(s);
-  else snapshots.clear();
+  if (s) {
+    rememberPrinterSnapshot(s);
+    if (loadPrinterStatusPrefs().printer !== s.printer) savePrinterStatusPrefs({ printer: s.printer });
+  } else snapshots.clear();
   listeners.forEach(l => l(s));
 }
 
@@ -729,24 +733,49 @@ export async function pollAllSpoolerTier(printers: string[], now = Date.now()): 
   return Promise.all(printers.slice(0, MAX_WATCHED_PRINTERS).map(name => pollSpoolerTier(name, now, list)));
 }
 
+/** Queues that print to a file or an app instead of paper (Microsoft Print
+ *  to PDF, XPS, OneNote, fax, `PORTPROMPT:`): fine to print to, but nothing
+ *  to monitor, so they are not what the tools open on. */
+export function isDocumentPrinter(row: Pick<SystemPrinter, 'name' | 'port' | 'driver'>): boolean {
+  return /PORTPROMPT:|PDF|XPS|onenote|fax|document writer/i.test(`${row.port} ${row.driver} ${row.name}`);
+}
+
+/** The queue the tools focus when nothing was picked yet — paper queues
+ *  before document printers, the Windows default before the rest: the default
+ *  paper queue, else the first paper queue, else the default real queue, else
+ *  the first real queue, and only on a machine without any printer the
+ *  virtual demo one. */
+export function defaultFocusPrinter(list: Pick<StatusPrinterList, 'printers'>): string {
+  const real = list.printers.filter(p => !isVirtualPrinter(p.name));
+  const paper = real.filter(p => !isDocumentPrinter(p));
+  return (paper.find(p => p.isDefault) ?? paper[0] ?? real.find(p => p.isDefault) ?? real[0] ?? list.printers[0])?.name ?? '';
+}
+
 /** What one round of the chip's polling brings back: the queue list plus a
  *  spooler-tier reading for every queue it watches. */
 export interface WatchedPoll {
   list: StatusPrinterList;
-  /** The selected queue first (when there is one), then the list's order. */
+  /** The queue the readings make the focus: the selected one, or the default
+   *  focus when a trustworthy list no longer has it (the queue was removed). */
+  focus: string;
+  /** The focus queue first (when there is one), then the list's order. */
   snapshots: PrinterSnapshot[];
 }
 
 /** The spooler tier of the selected queue and of every other queue the list
  *  has (bounded by MAX_WATCHED_PRINTERS) — one enumeration for all of them,
- *  which is what the chip runs every tick. The selected queue comes first
- *  even when the list no longer has it, so its own error is still reported. */
+ *  which is what the chip runs every tick. A selected queue the list no
+ *  longer has is still read, so its own error is reported, but it gives way
+ *  to the default focus (`focus`); while the enumeration itself failed the
+ *  selection stands, since nothing better is known. */
 export async function pollWatchedSpoolerTier(selected: string, now = Date.now()): Promise<WatchedPoll> {
   const list = await listStatusPrinters();
-  const names = [selected, ...list.printers.map(p => p.name)]
+  const known = list.error !== '' || list.printers.some(p => p.name === selected);
+  const focus = selected && known ? selected : defaultFocusPrinter(list);
+  const names = [focus, selected, ...list.printers.map(p => p.name)]
     .filter((name, i, all) => name && all.indexOf(name) === i)
     .slice(0, MAX_WATCHED_PRINTERS);
-  return { list, snapshots: await Promise.all(names.map(name => pollSpoolerTier(name, now, list))) };
+  return { list, focus, snapshots: await Promise.all(names.map(name => pollSpoolerTier(name, now, list))) };
 }
 
 /* ------------------------------------------------------------------ *

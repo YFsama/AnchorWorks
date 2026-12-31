@@ -83,6 +83,12 @@ export function PrinterStatusChip() {
 
   const selected = picked ?? snap?.printer ?? savedPrinter;
 
+  // The selection the next poll reads, and a sequence number so that only the
+  // latest requested poll applies (a pick's poll overtaking the tick's).
+  const selectedRef = useRef(selected);
+  const pollSeq = useRef(0);
+  useEffect(() => { selectedRef.current = selected; }, [selected]);
+
   useEffect(() => subscribePrinterSnapshot((s) => {
     setSnap(s);
     // A live reading for the picked queue arrived: it is the focus now.
@@ -95,15 +101,23 @@ export function PrinterStatusChip() {
 
   const applyPoll = useCallback((result: WatchedPoll) => {
     setList(result.list);
-    const focus = selected || result.list.printers[0]?.name || '';
     for (const s of result.snapshots) {
-      if (s.printer === focus) setPrinterSnapshot(s);
+      if (s.printer === result.focus) setPrinterSnapshot(s);
       else rememberPrinterSnapshot(s);
     }
-  }, [selected]);
+  }, []);
 
   // Spooler-tier poll of every queue: zero printer traffic, paused while the
-  // tab is hidden. Re-keyed by the focus, so a pick is read at once.
+  // tab is hidden. `focus` names the queue the readings make the selected one
+  // (the pick, else the default focus on a cold start).
+  const poll = useCallback(async () => {
+    const seq = ++pollSeq.current;
+    const result = await pollWatchedSpoolerTier(selectedRef.current);
+    if (seq !== pollSeq.current) return;
+    applyPoll(result);
+    setNow(Date.now());
+  }, [applyPoll]);
+
   useEffect(() => {
     let stopped = false;
     let timer: number | null = null;
@@ -111,16 +125,14 @@ export function PrinterStatusChip() {
       if (stopped) return;
       if (document.visibilityState === 'visible') {
         try {
-          const result = await pollWatchedSpoolerTier(selected);
-          if (!stopped) applyPoll(result);
+          await poll();
         } catch { /* transient — the next tick retries */ }
-        if (!stopped) setNow(Date.now());
       }
       if (!stopped) timer = window.setTimeout(() => { void tick(); }, CHIP_POLL_MS);
     };
     void tick();
     return () => { stopped = true; if (timer !== null) window.clearTimeout(timer); };
-  }, [selected, applyPoll]);
+  }, [poll]);
 
   // Close the popover on outside clicks and on Escape.
   useEffect(() => {
@@ -155,20 +167,22 @@ export function PrinterStatusChip() {
   };
 
   /** Move the focus to a queue: the dialog opens on it, and its reading —
-   *  cached or fresh — takes over the chip. */
+   *  cached or fresh — takes over the chip; a fresh spooler reading follows
+   *  at once instead of after the next tick. */
   const pick = (name: string) => {
     savePrinterStatusPrefs({ printer: name });
     const known = getPrinterSnapshot(name);
     if (known) setPrinterSnapshot(known);
     else setPicked(name);
+    selectedRef.current = name;
+    void poll().catch(() => { /* transient */ });
   };
 
   const refresh = async () => {
     if (!selected) { openDialog('status'); return; }
     setBusy(true);
     try {
-      applyPoll(await pollWatchedSpoolerTier(selected));
-      setNow(Date.now());
+      await poll();
     } catch { /* transient */ } finally {
       setBusy(false);
     }

@@ -1096,7 +1096,10 @@ export function diagnose(input: DiagnoseInput): { issues: Issue[]; health: Print
   else if (winErr === 1801) add(issues, issue('windows-print.invalid-name'));
   else if (winErr === 3012) add(issues, issue('windows-print.not-found'));
   if (input.noPrinters && shell === 'tauri') add(issues, issue('windows-print.none'));
-  if (input.queried && !input.gotReply && !winErr && !input.noPrinters) add(issues, issue('app.no-reply'));
+  // Silence is only news when nothing explains it: an offline queue or an
+  // unreachable server already says why the printer did not answer.
+  const unreachable = issues.some(i => OFFLINE_IDS.has(i.id));
+  if (input.queried && !input.gotReply && !winErr && !input.noPrinters && !unreachable) add(issues, issue('app.no-reply'));
 
   // --- De-duplicate: one issue per entry id, most severe wins, details merged --
   const merged = new Map<string, Issue>();

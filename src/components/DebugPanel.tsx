@@ -11,6 +11,7 @@ import { useT } from '../lib/i18n';
 import { formatHMS } from '../lib/time';
 import { openErrorLogDialog } from '../lib/errorLog';
 import { getPrinterSnapshot } from '../lib/printerStatus';
+import { APP_BUILD, appVersionLabel } from '../lib/buildInfo';
 import { makeRovingKeys } from './ui/useRovingActions';
 import { ActionToolbar } from './ui/ActionToolbar';
 
@@ -73,6 +74,7 @@ export function DebugPanel({ onClose }: Props) {
   // maintainer needs to reproduce environment-specific issues.
   const diagnostics = () => ({
     version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev',
+    build: APP_BUILD,
     shell: isTauri() ? 'tauri' : 'web',
     userAgent: navigator.userAgent,
     language: navigator.language,
@@ -212,7 +214,7 @@ export function DebugPanel({ onClose }: Props) {
         )}
         {tab === 'perf' && (
           <div className="p-2 space-y-1">
-            <div>{t('Version')}: {typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev'} · {isTauri() ? t('Native shell (Tauri)') : t('Web / PWA')}</div>
+            <div>{t('Version')}: {appVersionLabel()} · {isTauri() ? t('Native shell (Tauri)') : t('Web / PWA')}</div>
             <div className={fps && fps < 30 ? 'text-warn' : ''}>{t('FPS')}: {fps || '—'}</div>
             <div>{t('Object count')}: {objs.length}</div>
             <div>{t('Cut paths')}: {cutPaths.length} · {Math.round(cutLenMm)} mm</div>

@@ -32,6 +32,7 @@
 import { pickPrintTransport, printHtmlDocument, type PrintPayload, type PrintTransport } from './printer';
 import { t, tf } from './i18n';
 import { getOSLabel } from './runtime';
+import { appVersionLabel } from './buildInfo';
 import { buildD4Command, buildEjlIdRequest, parseEjlIdReply, parseSt2Status, toHex, type EpsonTransport } from './epsonMaint';
 import { isVirtualPrinter } from './printerSimulator';
 import { JOB_STATUS_BITS, PRINTER_ATTRIBUTE_BITS, PRINTER_STATUS_BITS, STUCK_JOB_MS } from './printerErrors';
@@ -151,7 +152,7 @@ export function describePrintEnvironment(input: { shell: ShellKind; defaultPrint
     { id: 'shell', label: 'Shell', value: t(shellLabel(input.shell)) },
     { id: 'os', label: 'Operating system', value: getOSLabel() },
     { id: 'transport', label: 'Print transport', value: t(transportLabel(transport)) },
-    { id: 'version', label: 'App version', value: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'dev' },
+    { id: 'version', label: 'App version', value: appVersionLabel() },
   ];
   if (typeof window !== 'undefined') {
     rows.push({
@@ -310,6 +311,14 @@ export async function runPrintSelfTest(deps: PrintSelfTestDeps): Promise<PrintDi
       // Singular / plural keys — Chinese collapses both into one sentence.
       if (errored > 0) steps.push({ label: 'Queue', status: 'fail', detail: tf(errored === 1 ? '{n} job in error — clear the queue.' : '{n} jobs in error — clear the queue.', { n: errored }) });
       else if (stuck > 0) steps.push({ label: 'Queue', status: 'fail', detail: tf(stuck === 1 ? '{n} job waiting for over {m} min.' : '{n} jobs waiting for over {m} min.', { n: stuck, m: Math.round(STUCK_JOB_MS / 60000) }) });
+      // Jobs behind an offline or paused queue are not going anywhere, however recent they are.
+      else if (spooler && isBlockingSpoolerBits(spooler.status, spooler.attributes)) {
+        const paused = (spooler.status & PRINTER_STATUS_BITS.PAUSED) !== 0;
+        steps.push({
+          label: 'Queue', status: 'fail',
+          detail: tf(jobs.length === 1 ? '{n} job waiting — the queue is {state}.' : '{n} jobs waiting — the queue is {state}.', { n: jobs.length, state: t(paused ? 'Paused' : 'Offline') }),
+        });
+      }
       else steps.push({ label: 'Queue', status: 'info', detail: tf(jobs.length === 1 ? '{n} job in the queue, all moving.' : '{n} jobs in the queue, all moving.', { n: jobs.length }) });
     }
   } catch (e) {

@@ -1562,7 +1562,9 @@ function buildTopics(t: (k: string) => string): Topic[] {
             dot is the worst health among them, its badge the alerts added up, and its
             popover lists each printer to pick from. Other printers are read in the
             background (the Windows queue only; the virtual ones fully), so nothing extra
-            is ever sent to a real printer.
+            is ever sent to a real printer. With nothing picked yet the tool opens on the
+            Windows default printer — paper queues before Print to PDF and the like — and
+            remembers the printer you last looked at.
           </P>
           <H>Errors & fixes</H>
           <UL>
