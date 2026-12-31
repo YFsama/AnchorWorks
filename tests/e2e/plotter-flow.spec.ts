@@ -415,13 +415,15 @@ test.describe('plotter dialog workflow', () => {
     const order = await dialog.locator('[data-plotter-pane="machine"]').evaluate((pane) => Array.from(pane.querySelectorAll('[data-plotter-card]')).map((el) => el.getAttribute('data-plotter-card')));
     expect(order).toEqual(['connect', 'jog', 'diagnostics']);
     // Jogging from the pad sends machine text over the (fake) port. The
-    // connect's own probe (OH;) can still be on the wire when the card
-    // appears: wait for it, so the jog is the first thing after the mark.
+    // connect's own probes (OH;) can still be on the wire when the card
+    // appears: wait for the first, so the jog is the first thing after the
+    // mark — the page size is asked twice on connect (backlog), and the
+    // second one may land after the mark.
     await expect.poll(async () => (await stub(page)).written.includes('OH;'), { timeout: 8_000 }).toBe(true);
     const before = (await stub(page)).written.length;
     await jog.getByRole('button', { name: 'Move up', exact: true }).click();
     await expect.poll(async () => ((await stub(page)).written.length - before), { timeout: 5_000 }).toBeGreaterThan(0);
-    expect((await stub(page)).written.slice(before)).toMatch(/^PU;PR0,\d+;/);
+    expect((await stub(page)).written.slice(before)).toMatch(/^(?:OH;)*PU;PR0,\d+;/);
     await shot(page, dialog, 'machine-connected-jog');
 
     // Diagnostics are still collapsed until asked for.
