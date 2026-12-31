@@ -229,9 +229,9 @@ docker run --rm \
 ```
 
 Output (`out/`):
-- `Anchorworks_0.21.0_amd64.deb` (8.8 MB) + `.sig` — Debian / Ubuntu
-- `Anchorworks-0.21.0-1.x86_64.rpm` (8.8 MB) + `.sig` — Fedora / RHEL / openSUSE
-- `Anchorworks_0.21.0_amd64.AppImage` (87.9 MB) + `.sig` — distro-agnostic
+- `Anchorworks_0.21.0_amd64.deb` (8.9 MB) + `.sig` — Debian / Ubuntu
+- `Anchorworks-0.21.0-1.x86_64.rpm` (8.9 MB) + `.sig` — Fedora / RHEL / openSUSE
+- `Anchorworks_0.21.0_amd64.AppImage` (88.0 MB) + `.sig` — distro-agnostic
 - `latest.json` — updater manifest the in-app plugin polls
 
 Signing keys live in `.tauri/` (gitignored; only `.pub` is committed). Generate yours via:
@@ -260,7 +260,7 @@ docker run --rm \
 ```
 
 Output (`out-win/`):
-- `Anchorworks_0.21.0_x64-setup.exe` (~5.6 MB) — NSIS installer
+- `Anchorworks_0.21.0_x64-setup.exe` (~5.7 MB) — NSIS installer
 - `Anchorworks_0.21.0_x64-setup.exe.sig` — updater-side minisign
 - `anchorworks.exe` (~17 MB) — portable PE32+ binary
 - `latest-windows.json` — updater manifest for Windows
