@@ -13,7 +13,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pause, Play, RotateCcw } from 'lucide-react';
 import { useT } from '../lib/i18n';
-import { explainStep, type MachineRun, type StepKind } from '../lib/hpglDebug';
+import { CAUTION_TEXT, describeStep, renderStepNote, type MachineRun, type StepKind, type StepNote } from '../lib/hpglDebug';
 
 const KIND_COLORS: Record<StepKind, string> = {
   cut: 'bg-[#ff2e9a]',
@@ -25,9 +25,18 @@ const KIND_COLORS: Record<StepKind, string> = {
   unknown: 'bg-danger',
 };
 
-/** Annotated statement list — the machine code explained line by line. */
+/** The statement in the operator's language, placeholders filled. */
+const useStepText = () => {
+  const t = useT();
+  return (note: StepNote) => renderStepNote(note, t);
+};
+
+/** Annotated statement list — the machine code explained line by line, in
+ *  the operator's language, with the one thing to watch out for under a
+ *  statement that has one (an origin reset, a negative coordinate, …). */
 export function AnnotatedCode({ run, unit }: { run: MachineRun; unit: 'mm' | 'in' }) {
   const t = useT();
+  const text = useStepText();
   const MAX_ROWS = 400;
   const shown = run.steps.slice(0, MAX_ROWS);
   return (
@@ -42,13 +51,24 @@ export function AnnotatedCode({ run, unit }: { run: MachineRun; unit: 'mm' | 'in
         <div className="px-2 py-2 text-muted">{t('(click Generate Preview)')}</div>
       ) : (
         <div className="max-h-44 overflow-y-auto divide-y divide-border/40">
-          {shown.map(step => (
-            <div key={step.index} className="flex items-start gap-1.5 px-2 py-0.5">
-              <span className={`mt-1 h-2 w-2 shrink-0 rounded-sm ${KIND_COLORS[step.kind]}`} aria-hidden="true" title={step.kind} />
-              <span className="w-28 shrink-0 truncate font-mono text-muted" title={step.stmt}>{step.stmt}</span>
-              <span className="min-w-0 flex-1 text-ink/85">{explainStep(step, unit)}</span>
-            </div>
-          ))}
+          {shown.map(step => {
+            const note = describeStep(step, unit);
+            const caution = note.caution ? CAUTION_TEXT[note.caution] : null;
+            return (
+              <div key={step.index} className="px-2 py-0.5">
+                <div className="flex items-start gap-1.5">
+                  <span className={`mt-1 h-2 w-2 shrink-0 rounded-sm ${KIND_COLORS[step.kind]}`} aria-hidden="true" title={step.kind} />
+                  <span className="w-28 shrink-0 truncate font-mono text-muted" title={step.stmt}>{step.stmt}</span>
+                  <span className="min-w-0 flex-1 text-ink/85">{text(note)}</span>
+                </div>
+                {caution && (
+                  <div className="ml-[1.9rem] flex items-start gap-1 text-warning" data-testid="plotter-code-caution">
+                    <span aria-hidden="true">⚠</span>{t(caution)}
+                  </div>
+                )}
+              </div>
+            );
+          })}
           {run.steps.length > MAX_ROWS && (
             <div className="px-2 py-1 text-muted">+{run.steps.length - MAX_ROWS} {t('more statements not shown')}</div>
           )}
@@ -74,6 +94,13 @@ const SIM_PAD = 12;
  *  actually do, cut by cut, in job order. */
 export function MachineSim({ run, unit }: { run: MachineRun; unit: 'mm' | 'in' }) {
   const t = useT();
+  const text = useStepText();
+  /** Statement plus its caution, for tooltips. */
+  const stepTitle = (step: MachineRun['steps'][number]) => {
+    const note = describeStep(step, unit);
+    const caution = note.caution ? CAUTION_TEXT[note.caution] : null;
+    return caution ? `${text(note)} ⚠ ${t(caution)}` : text(note);
+  };
   const segs = useMemo<SimSeg[]>(() => {
     const out: SimSeg[] = [];
     let acc = 0;
@@ -288,7 +315,7 @@ export function MachineSim({ run, unit }: { run: MachineRun; unit: 'mm' | 'in' }
                   const target = segs.find(s => s.stepIndex === step.index);
                   if (target) { setPlaying(false); seek(target.start); }
                 }}
-                title={explainStep(step, unit)}
+                title={stepTitle(step)}
               >
                 <span className={`h-2 w-2 shrink-0 rounded-sm ${KIND_COLORS[step.kind]}`} aria-hidden="true" />
                 <span className={`w-6 shrink-0 text-right tabular-nums ${active ? 'text-accent2 font-semibold' : 'text-muted/70'}`}>{step.index + 1}</span>

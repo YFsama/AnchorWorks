@@ -883,61 +883,119 @@ export function simulateMachineCode(format: OutputFormat, code: string, unit: 'm
   return runGcode(code);
 }
 
-/** One human sentence describing what a step does to the machine. */
-export function explainStep(step: RunStep, unit: 'mm' | 'in' = 'mm'): string {
+/** A statement explained in pieces the UI can translate: an English source
+ *  key with `{name}` placeholders (the app's `t()` has no interpolation), the
+ *  values to fill in, and — where it matters — the one thing an operator
+ *  should know before the machine runs this statement. */
+export interface StepNote {
+  key: string;
+  params: Record<string, string>;
+  caution?: StepCaution;
+}
+
+/** What a statement does that an operator may not expect. */
+export type StepCaution = 'origin-reset' | 'eject' | 'negative' | 'relative';
+
+const QUERY_NOTE: Record<string, string> = {
+  OA: 'Ask where the carriage is (OA;) — expects a reply.',
+  OB: 'Ask for the buffered position (OB;) — expects a reply.',
+  OC: 'Ask for the digitalise position (OC;) — expects a reply.',
+  OD: 'Ask for a digitised point (OD;) — expects a reply.',
+  OE: 'Ask for the last error code (OE;) — expects a reply.',
+  OF: 'Ask for the feed/speed factors (OF;) — expects a reply.',
+  OH: 'Ask for the working area — the page limits (OH;) — expects a reply.',
+  OI: 'Ask the machine its model (OI;) — expects a reply.',
+  OK: 'Ask for the key state (OK;) — expects a reply.',
+  OL: 'Ask for the software clip limits (OL;) — expects a reply.',
+  OP: 'Ask for the paged preview area (OP;) — expects a reply.',
+  OS: 'Ask for the machine status word (OS;) — expects a reply.',
+  OT: 'Ask for the carousel type (OT;) — expects a reply.',
+  OW: 'Ask for the hard-clip corner points (OW;) — expects a reply.',
+};
+
+/** The caution said in one English line (the UI shows `t(CAUTION_TEXT[…])`). */
+export const CAUTION_TEXT: Record<StepCaution, string> = {
+  'origin-reset': 'Resets the machine: an origin set on the panel is lost.',
+  eject: 'Feeds the sheet out after this job.',
+  negative: 'Negative coordinate: some Chinese boards reject it.',
+  relative: 'Relative move: some Chinese boards ignore PR.',
+};
+
+const hasNegative = (stmt: string): boolean => /(^|[^\d.])\s*-\d/.test(stmt);
+const isArc = (mn: string) => mn === 'AA' || mn === 'AR' || mn === 'CI';
+
+/** What a step does, in translatable pieces. */
+export function describeStep(step: RunStep, unit: 'mm' | 'in' = 'mm'): StepNote {
   const n = (v: number) => v.toFixed(2);
-  const pos = (p: [number, number]) => `(${n(p[0])}, ${n(p[1])}) ${unit}`;
+  const pos = (p: [number, number]) => ({ x: n(p[0]), y: n(p[1]), unit });
   const num = (fallback: number) => {
     const m = step.stmt.match(/(-?\d+(?:\.\d+)?)/);
-    return m ? Number(m[1]) : fallback;
+    return m ? m[1] : String(fallback);
   };
+  const motionParams = () => ({ ...pos(step.to), d: n(step.distance), unit });
+  const motionCaution = (): StepCaution | undefined =>
+    hasNegative(step.stmt) ? 'negative' : step.mnemonic === 'PR' ? 'relative' : undefined;
   switch (step.kind) {
     case 'setup': {
       const mn = step.mnemonic;
-      if (mn === 'IN') return 'Initialize — reset the machine to power-on defaults.';
-      if (mn === 'SP') return `Select pen ${num(1)}${step.penDown ? ' — blade/pen active' : ' — pen stowed'}.`;
-      if (mn === 'FS') return `Set cutting force to ${num(0)} gf.`;
-      if (mn === 'VS') return `Set velocity to ${num(0)} cm/s.`;
-      if (mn === 'TB') return `Roland overcut ${num(0)} plotter units (${(num(25) / 40).toFixed(2)} mm).`;
-      if (mn === 'CT') return `Cut-through mode ${num(1)}.`;
-      if (mn === 'IP') return 'Declare the current position as the origin.';
-      if (mn === 'G21') return 'Units: millimetres.';
-      if (mn === 'G20') return 'Units: inches.';
-      if (mn === 'G90') return 'Absolute coordinates from here on.';
-      if (mn === 'G91') return 'Relative (incremental) coordinates from here on.';
-      if (mn === 'F') return `Feed rate ${num(0)} ${unit}/min.`;
+      if (mn === 'IN') return { key: 'Initialize — reset the machine to power-on defaults.', params: {}, caution: 'origin-reset' };
+      // SP0 stows; SPn selects a tool that is only lowered by the first PD after it.
+      if (mn === 'SP') return num(1) === '0' ? { key: 'Stow the pen / blade.', params: {} } : { key: 'Select pen {n}.', params: { n: num(1) } };
+      if (mn === 'FS') return { key: 'Set cutting force to {n} gf.', params: { n: num(0) } };
+      if (mn === 'VS') return { key: 'Set velocity to {n} cm/s.', params: { n: num(0) } };
+      if (mn === 'TB') return { key: 'Roland overcut {n} plotter units ({mm} mm).', params: { n: num(0), mm: (Number(num(25)) / 40).toFixed(2) } };
+      if (mn === 'CT') return { key: 'Cut-through mode {n}.', params: { n: num(1) } };
+      if (mn === 'IP') return { key: 'Declare the current position as the origin.', params: {} };
+      if (mn === 'G21') return { key: 'Units: millimetres.', params: {} };
+      if (mn === 'G20') return { key: 'Units: inches.', params: {} };
+      if (mn === 'G90') return { key: 'Absolute coordinates from here on.', params: {} };
+      if (mn === 'G91') return { key: 'Relative (incremental) coordinates from here on.', params: {} };
+      if (mn === 'F') return { key: 'Feed rate {n} {unit}/min.', params: { n: num(0), unit } };
       if (/^[-\d.,]/.test(step.stmt)) {
         const nums = step.stmt.split(',').map(Number).filter(Number.isFinite);
-        if (nums.length >= 2) return `Roland page size ${n(nums[0] / 40)} × ${n(nums[1] / 40)} mm.`;
+        if (nums.length >= 2) return { key: 'Roland page size {w} × {h} mm.', params: { w: n(nums[0] / 40), h: n(nums[1] / 40) } };
       }
-      if (step.mnemonic.startsWith('$')) return `grbl control: ${step.stmt}`;
-      return `${step.mnemonic}: ${step.stmt}`;
+      if (step.mnemonic.startsWith('$')) return { key: 'grbl control: {s}', params: { s: step.stmt } };
+      return { key: '{mn}: {stmt}', params: { mn: step.mnemonic, stmt: step.stmt } };
     }
     case 'query': {
-      const what = HPGL_QUERY_INFO[step.mnemonic] ?? 'status';
-      return `Ask the machine for its ${what} (${step.mnemonic};) — expects a reply.`;
+      const key = QUERY_NOTE[step.mnemonic] ?? 'Ask the machine something ({mn};) — expects a reply.';
+      return { key, params: { mn: step.mnemonic } };
     }
     case 'travel':
-      if (step.moved && (step.mnemonic === 'AA' || step.mnemonic === 'AR' || step.mnemonic === 'CI')) {
-        return `Trace arc (${step.mnemonic}) · ${n(step.distance)} ${unit} with the pen up.`;
+      if (!step.moved) {
+        // A bare PA; / PR; moves nothing: it picks the mode every later coordinate is read in.
+        if (step.mnemonic === 'PA') return { key: 'Absolute plotting mode from here on.', params: {} };
+        if (step.mnemonic === 'PR') return { key: 'Relative plotting mode from here on.', params: {}, caution: 'relative' };
+        return { key: 'Raise the pen / blade.', params: {} };
       }
-      return step.moved
-        ? `Pen up → ${pos(step.to)} · ${n(step.distance)} ${unit} of travel.`
-        : 'Raise the pen / blade.';
+      if (isArc(step.mnemonic)) return { key: 'Trace arc ({mn}) · {d} {unit} with the pen up.', params: { ...motionParams(), mn: step.mnemonic }, caution: motionCaution() };
+      return { key: 'Pen up → ({x}, {y}) {unit} · {d} {unit} of travel.', params: motionParams(), caution: motionCaution() };
     case 'cut':
-      if (step.moved && (step.mnemonic === 'AA' || step.mnemonic === 'AR' || step.mnemonic === 'CI')) {
-        return `Cut arc (${step.mnemonic}) · ${n(step.distance)} ${unit} of blade-down.`;
-      }
-      return step.moved
-        ? `Cut to ${pos(step.to)} · ${n(step.distance)} ${unit} of blade-down.`
-        : 'Lower the pen / blade here.';
+      if (!step.moved) return { key: 'Lower the pen / blade here.', params: {} };
+      if (isArc(step.mnemonic)) return { key: 'Cut arc ({mn}) · {d} {unit} of blade-down.', params: { ...motionParams(), mn: step.mnemonic }, caution: motionCaution() };
+      return { key: 'Cut to ({x}, {y}) {unit} · {d} {unit} of blade-down.', params: motionParams(), caution: motionCaution() };
     case 'vendor':
-      return 'Page eject — advance the sheet out (Roland !PG).';
+      return { key: 'Page eject — advance the sheet out (Roland !PG).', params: {}, caution: 'eject' };
     case 'end':
-      return 'End of program / page.';
+      return { key: 'End of program / page.', params: {} };
     default:
-      return `Unrecognised statement: ${step.stmt.slice(0, 40)}`;
+      return { key: 'Unrecognised statement: {s}', params: { s: step.stmt.slice(0, 40) } };
   }
+}
+
+/** The sentence in the operator's language: the key through `tr` (the app's
+ *  `t()`, a plain lookup — the translated template keeps its `{name}`
+ *  placeholders), then the values filled in. The one piece of interpolation
+ *  `t()` lacks lives here. */
+export function renderStepNote(note: StepNote, tr: (s: string) => string = s => s): string {
+  return tr(note.key).replace(/\{(\w+)\}/g, (_m, name: string) => note.params[name] ?? '');
+}
+
+/** One English sentence describing what a step does (the caution is the
+ *  UI's to show — see `describeStep`). */
+export function explainStep(step: RunStep, unit: 'mm' | 'in' = 'mm'): string {
+  return renderStepNote(describeStep(step, unit));
 }
 
 

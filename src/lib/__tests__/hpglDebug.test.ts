@@ -7,9 +7,12 @@ import {
   buildCornerTour,
   buildForceSpeed,
   buildLaserTest,
+  CAUTION_TEXT,
+  describeStep,
   isQueryCommand,
   decodeReply,
   lintJob,
+  renderStepNote,
   simulateMachineCode,
   explainStep,
   parsePositionReply,
@@ -18,6 +21,7 @@ import {
   sniffFormat,
   QUICK_COMMANDS,
 } from '../hpglDebug';
+import { zhDict } from '../i18n-zh';
 
 describe('buildJog', () => {
   it('emits a pen-up relative move in HP-GL plotter units (mm) — and leaves absolute mode behind', () => {
@@ -343,6 +347,57 @@ describe('explainStep', () => {
     expect(pick('G20', 'G20')).toContain('inches');
     expect(pick('G90', 'G90')).toContain('Absolute');
     expect(pick('M30', 'M30')).toContain('End');
+  });
+});
+
+describe('describeStep', () => {
+  const noteOf = (stmt: string, format: 'gcode' | 'hpgl' = 'hpgl') => {
+    const run = simulateMachineCode(format, stmt, 'mm');
+    const step = run.steps[run.steps.length - 1];
+    return step ? describeStep(step, 'mm') : null;
+  };
+
+  it('names the one thing an operator should know before the machine runs the statement', () => {
+    expect(noteOf('IN;')?.caution).toBe('origin-reset');
+    expect(noteOf('!PG;')?.caution).toBe('eject');
+    expect(noteOf('PU;PA-100,0;')?.caution).toBe('negative');
+    expect(noteOf('PU;PR120,0;')?.caution).toBe('relative');
+    expect(noteOf('PU;PA400,800;')?.caution).toBeUndefined();
+    expect(noteOf('PU;')?.caution).toBeUndefined();
+  });
+
+  it('explains in translatable pieces and renders the same sentence explainStep always did', () => {
+    const note = noteOf('PD400,800;')!;
+    expect(note.key).toBe('Cut to ({x}, {y}) {unit} · {d} {unit} of blade-down.');
+    expect(note.params).toMatchObject({ x: '10.00', y: '20.00', unit: 'mm' });
+    expect(renderStepNote(note)).toBe(explainStep(simulateMachineCode('hpgl', 'PD400,800;', 'mm').steps[0], 'mm'));
+    // The translator sees the whole sentence and keeps its placeholders; the values are then filled in as they are.
+    const zh = (s: string) => (s.startsWith('Cut to') ? '刻到 ({x}, {y}) {unit} · 落刀 {d} {unit}。' : s);
+    expect(renderStepNote(note, zh)).toBe('刻到 (10.00, 20.00) mm · 落刀 22.36 mm。');
+    expect(noteOf('IN;')!.key).toBe('Initialize — reset the machine to power-on defaults.');
+    expect(noteOf('SP1;')!.key).toBe('Select pen {n}.');
+    expect(noteOf('SP0;')!.key).toBe('Stow the pen / blade.');
+    expect(noteOf('PA;')!.key).toBe('Absolute plotting mode from here on.');
+    expect(noteOf('PR;')!.key).toBe('Relative plotting mode from here on.');
+    expect(noteOf('FS30;')!.params).toEqual({ n: '30' });
+    expect(noteOf('TB25;')!.params).toEqual({ n: '25', mm: '0.63' });
+  });
+
+  it('every sentence it can produce has a Chinese entry — the keys reach t() through data', () => {
+    const hpgl = [
+      'IN;', 'SP1;', 'SP0;', 'PA;', 'PR;', 'FS30;', 'VS20;', 'TB25;', '11280,7920;', 'CT1;', 'IP;', 'ZZ123;',
+      'OA;', 'OB;', 'OC;', 'OD;', 'OE;', 'OF;', 'OH;', 'OI;', 'OK;', 'OL;', 'OP;', 'OS;', 'OT;', 'OW;', 'OZ;',
+      'PU;', 'PD400,800;', 'PU;PA400,800;', 'PU;PA-40,0;', 'PU;PR40,0;', 'PU;PR-40,0;',
+      'PU;PA400,400;CI200;', 'PU;PA400,400;PD;CI200;', 'PU;PA400,400;AA800,400,90;', 'PU;PA400,400;PD;AA800,400,90;',
+      '!PG;', 'PU;PA0,0;',
+    ];
+    const gcode = ['G21', 'G20', 'G90', 'G91', 'F1500', '$H', 'M30', 'G0 X10 Y10', 'G1 X10 Y10', 'M3 S1000'];
+    const keys = new Set<string>(Object.values(CAUTION_TEXT));
+    for (const stmt of hpgl) for (const step of simulateMachineCode('hpgl', stmt, 'mm').steps) keys.add(describeStep(step).key);
+    for (const stmt of gcode) for (const step of simulateMachineCode('gcode', stmt, 'mm').steps) keys.add(describeStep(step).key);
+    expect(keys.size).toBeGreaterThan(25);
+    const missing = [...keys].filter(k => !(k in zhDict));
+    expect(missing).toEqual([]);
   });
 });
 

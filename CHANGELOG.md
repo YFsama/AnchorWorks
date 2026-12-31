@@ -122,6 +122,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   no flow control and a receive buffer smaller than the job stops reading
   the line while the blade is busy and loses bytes however gently they
   arrive. The transfer estimate and the diagnostics report follow the switch.
+- **The Code tab's annotated view reads in Chinese** — every sentence the
+  machine code can be explained with had only an English source (44 keys,
+  all translated, guarded by a test) — and a statement with a side effect
+  an operator would not guess says so under itself: `IN;` resets the panel
+  origin, a negative coordinate is rejected by some Chinese boards, `PR` is
+  ignored by some, `!PG` feeds the sheet out. `SP1` is "select pen 1" (it
+  read "pen stowed"), a bare `PA;` / `PR;` is the plotting mode (it read
+  "raise the pen").
 
 ### Changed
 - The dialog is 880 px wide; the status-bar chip follows the same three-state
