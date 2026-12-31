@@ -21,6 +21,7 @@
 
 import type { OutputFormat } from './hpglDebug';
 import { simulateMachineCode } from './hpglDebug';
+import { isDmpl } from './dmpl';
 import { mirrorPolys, type PolyLite } from './cutOptimize';
 import { generateGCode, generateHPGL, postProcess, type PlotterOptions } from './plotter';
 
@@ -443,9 +444,38 @@ export function payloadMarks(format: CalFormat, payload: string, unit: 'mm' | 'i
  * with `DryRunUnsafeError` rather than returned — the caller must not send.
  */
 export function buildDryRun(format: CalFormat, payload: string, o: DryRunOptions): string {
-  const out = format === 'gcode' ? dryRunGcode(payload, o) : dryRunHpgl(payload, o);
+  const out = format === 'gcode'
+    ? dryRunGcode(payload, o)
+    : isDmpl(payload) ? dryRunDmpl(payload, o) : dryRunHpgl(payload, o);
   if (payloadMarks(format, out, o.unit)) throw new DryRunUnsafeError(format);
   return out;
+}
+
+/** A `D` move command at the start of a statement (the Code page is
+ *  editable and cutters take lower case as readily as upper). */
+const DMPL_PEN_DOWN = /(?<!\S)D(?=[\s,;+\-\d])/gi;
+
+/** DM/PL: every `D` statement becomes `U`, the bounding rectangle goes
+ *  after the header, before the first move. The replay in `buildDryRun`
+ *  refuses the result if a `D` survived anywhere. */
+function dryRunDmpl(payload: string, o: DryRunOptions): string {
+  const lines = payload.split('\n').map(l => l.replace(DMPL_PEN_DOWN, 'U'));
+  const bbox = cutBounds('hpgl', payload, o.unit);
+  let at = lines.findIndex(l => /^\s*U(?=[\s,;+\-\d])/i.test(l));
+  if (at < 0) at = Math.min(1, lines.length);
+  const rect: string[] = [];
+  if (bbox) {
+    const U = (v: number) => Math.max(0, Math.round(v * (o.unit === 'in' ? 1016 : 40)));
+    const go = (x: number, y: number) => `U ${x},${y}`;
+    rect.push(
+      go(U(bbox.minX), U(bbox.minY)),
+      go(U(bbox.maxX), U(bbox.minY)),
+      go(U(bbox.maxX), U(bbox.maxY)),
+      go(U(bbox.minX), U(bbox.maxY)),
+      go(U(bbox.minX), U(bbox.minY)),
+    );
+  }
+  return [...lines.slice(0, at), ...rect, ...lines.slice(at)].join('\n');
 }
 
 function dryRunHpgl(payload: string, o: DryRunOptions): string {

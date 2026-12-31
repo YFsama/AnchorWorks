@@ -15,6 +15,7 @@
  */
 
 import type { NativeSerialPort } from './plotter';
+import type { SnippetLang } from './dmpl';
 import { chipForPort, chipForVidPid, type ChipInfo } from './plotterIdentify';
 import { getMachineProfile } from './machineProfiles';
 
@@ -115,15 +116,20 @@ const HPGL_UNITS_PER: Record<'mm' | 'in', number> = { mm: 40, in: 1016 };
  * just set, which is where the head is — so that first statement moves
  * nothing in the normal flow, and shows where the machine thinks its origin
  * is when none was set.
+ *
+ * DM/PL (`lang` 'dmpl') says the same with `;:A` and `U` moves: absolute,
+ * non-negative, no relative mode — and `;:A` first, because a jog may have
+ * left the board in `I`.
  */
-export function buildNudge(format: 'gcode' | 'hpgl', unit: 'mm' | 'in', mm = 3): string {
-  if (format === 'hpgl') {
-    const dist = Math.round((unit === 'mm' ? mm : mm / 25.4) * HPGL_UNITS_PER[unit]);
+export function buildNudge(lang: SnippetLang, unit: 'mm' | 'in', mm = 3): string {
+  const dist = Math.round((unit === 'mm' ? mm : mm / 25.4) * HPGL_UNITS_PER[unit]);
+  if (lang === 'dmpl') return `;:A\nU 0,0\nU ${dist},0\nU 0,0`;
+  if (lang === 'hpgl') {
     return `PU;PA0,0;PA${dist},0;PA0,0;`;
   }
-  const dist = (unit === 'mm' ? mm : mm / 25.4).toFixed(2);
+  const d = (unit === 'mm' ? mm : mm / 25.4).toFixed(2);
   const modal = unit === 'mm' ? 'G21' : 'G20';
-  return `$J=G91 ${modal} X${dist} F3000\n$J=G91 ${modal} X-${dist} F3000`;
+  return `$J=G91 ${modal} X${d} F3000\n$J=G91 ${modal} X-${d} F3000`;
 }
 
 /** What the machine said to the connect probe. */

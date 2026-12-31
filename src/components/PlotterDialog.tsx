@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { X, Download, Loader2, Scissors, Crosshair, Code2, Eye, Image as ImageIcon, Usb, HardDriveDownload, FlipHorizontal2, Route, SquareDashed, Clock, Ruler, FlaskConical, Search, Play, FolderOpen, ChevronDown, Layers, Network, Save, Trash2, Upload, ScanSearch, Zap, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import { useEditor, type CutPath } from '../store/editor';
-import { buildForceTest, buildPlotterOutput, buildTestCut, defaultPlotterOptions, listSerialPorts, loadPlotterPrefs, savePlotterPrefs, svgToPolylines, applyDriftToPolylines, type HpglDialect, type NativeSerialPort, type PlotterOptions } from '../lib/plotter';
+import { buildForceTest, buildPlotterOutput, buildTestCut, defaultPlotterOptions, HPGL_DIALECT_LABEL, listSerialPorts, loadPlotterPrefs, savePlotterPrefs, svgToPolylines, applyDriftToPolylines, type HpglDialect, type NativeSerialPort, type PlotterOptions } from '../lib/plotter';
 import { driftPreviewAt } from '../lib/cutDrift';
 import { addUserMaterial, allMaterials, deleteUserMaterial, exportUserMaterialsJson, importUserMaterialsJson, loadUserMaterials, saveUserMaterials, type UserMaterial } from '../lib/userMaterials';
 import { recordLibError } from '../lib/errorLog';
 import { getSharedPlotterLink, toLinkOpenError, type FlowControl } from '../lib/plotterLink';
 import { connectDataLink, dataLinkHandshake, validateJobName, type DataLinkHandle } from '../lib/dataLink';
 import { buildAbortSnippet, buildCornerTour, buildLaserTest, lintJob, simulateMachineCode, sniffFormat, type LintResult, type MachineRun } from '../lib/hpglDebug';
+import { snippetLang } from '../lib/dmpl';
 import { runAutoSetup, type AutoSetupResult } from '../lib/plotterAutoSetup';
 import { MACHINE_PROFILES, getMachineProfile, profileConnectInit, profileForceSpeed } from '../lib/machineProfiles';
 import { addJobLog, type MachineDraft, type MachineRecord } from '../lib/plotterRecords';
@@ -64,6 +65,7 @@ const HPGL_DIALECT_OPTIONS: Array<{ value: HpglDialect; label: string }> = [
   { value: 'bare', label: 'Bare HP-GL (generic)' },
   { value: 'roland-camm', label: 'Roland CAMM (TB / CT / !PG)' },
   { value: 'graphtec-fc', label: 'Graphtec FC (FS / VS)' },
+  { value: 'dmpl', label: 'DM-PL (Refine RH360 / Vevor KH-870)' },
 ];
 const BRIDGE_PRESETS = [
   { value: 'none', label: 'None', count: 0, gap: 1 },
@@ -629,7 +631,7 @@ export function PlotterDialog() {
             if (granted.length !== 1) return;
           }
           await connectCutter({
-            format, baud: baudManual ? baud : last.baud, flowControl: flow, unit: opts.unit, paperHeightMm: canvasPaperHeightMm,
+            format, dialect: opts.dialect, baud: baudManual ? baud : last.baud, flowControl: flow, unit: opts.unit, paperHeightMm: canvasPaperHeightMm,
             portPath: native ? last.port : undefined, auto: true,
           });
         } catch {
@@ -671,6 +673,9 @@ export function PlotterDialog() {
   // otherwise) — the section stays visible but disabled elsewhere so the
   // feature remains discoverable.
   const armsAvailable = format === 'hpgl' && opts.dialect === 'graphtec-fc';
+  // The language the snippets (nudge, jog, move-to, abort, corner tour) are
+  // written in: DM/PL when the machine command type is DM-PL.
+  const lang = snippetLang(format, opts.dialect);
   const armsActive = armsEnabled && !!opts.arms && armsAvailable;
   // Spindle / laser power lives in `opts.spindle` directly: the field
   // writes it (tagged laserMode under the grbl-laser profile) and the
@@ -1012,7 +1017,7 @@ export function PlotterDialog() {
       if ((e as Error).name === 'AbortError') {
         // Stop safely: pen up (HP-GL) / feed hold (grbl) as a best effort.
         // pauseImmune so the snippet goes out even mid-pause.
-        await link.send(buildAbortSnippet(format), { pauseImmune: true }).catch(() => undefined);
+        await link.send(buildAbortSnippet(lang), { pauseImmune: true }).catch(() => undefined);
         // Honest about what a stop can and cannot do: whatever the machine
         // already took into its buffer it will cut; the panel is the only
         // instant halt.
@@ -1353,7 +1358,7 @@ export function PlotterDialog() {
     ? `${visibleColors.length}/${colors.length} ${t('colors active')}`
     : t('all colors');
   const machineSummaryLabel = [
-    format === 'hpgl' ? t(opts.dialect === 'bare' ? 'Bare HP-GL' : opts.dialect === 'roland-camm' ? 'Roland dialect' : 'Graphtec dialect') : t('G-code'),
+    format === 'hpgl' ? t(HPGL_DIALECT_LABEL[opts.dialect] ?? 'Graphtec dialect') : t('G-code'),
     opts.unit,
     t(opts.originBottomLeft ? 'Bottom-left origin' : 'Top-left origin'),
     opts.mirror ? t('Mirrored') : t('Not mirrored'),
@@ -1622,7 +1627,7 @@ export function PlotterDialog() {
   // Corner tour: pen-up visits of a 100×100 mm rectangle + a centre tap —
   // proves port / axis mapping before any real job (both formats).
   const cornerTour = async () => {
-    const out = buildCornerTour(format);
+    const out = buildCornerTour(lang);
     if (!canSend) { download(stampedFileName('corner-tour'), out, 'text/plain'); return; }
     setBusy(true);
     try {
@@ -1841,7 +1846,7 @@ export function PlotterDialog() {
           {format === 'hpgl' && (
             <Field label={t('Cutter dialect')}>
               <div
-                className="grid grid-cols-3 gap-1"
+                className="grid grid-cols-2 gap-1"
                 role="group"
                 aria-label={t('Cutter dialect')}
                 title={t('Use Left/Right arrows to switch options')}
@@ -1864,6 +1869,11 @@ export function PlotterDialog() {
                   );
                 })}
               </div>
+              {opts.dialect === 'dmpl' && (
+                <p className="mt-1 text-[11px] leading-snug text-warning" data-testid="plotter-dmpl-notice">
+                  {t('DM-PL output is built from driver sources and board captures and has not run on a real board yet — make a test cut on scrap first.')}
+                </p>
+              )}
             </Field>
           )}
           <Field label={t('Unit')}>
@@ -2084,6 +2094,7 @@ export function PlotterDialog() {
     const simulate = !!connectOpts.simulate;
     const outcome = await connectCutter({
       format,
+      dialect: opts.dialect,
       baud: connectOpts.baud ?? baud,
       flowControl: flow,
       portPath: simulate || !native ? undefined : (connectOpts.portPath || selectedPort || smartPort() || undefined),
@@ -2218,6 +2229,7 @@ export function PlotterDialog() {
         <div className="shrink-0 px-4 pt-1.5" data-plotter-sticky="link">
           <PlotterLinkStrip
             format={format}
+            dialect={opts.dialect}
             unit={opts.unit}
             baud={baud}
             native={native}
@@ -3613,6 +3625,7 @@ export function PlotterDialog() {
           <PlotterConsole
             link={link}
             format={format}
+            dialect={opts.dialect}
             setFormat={changeFormat}
             unit={opts.unit}
             native={native}

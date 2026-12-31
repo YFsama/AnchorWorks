@@ -40,6 +40,7 @@
  */
 
 import { flattenArcPoints, type OutputFormat } from './hpglDebug';
+import { lexDmpl, type DmplToken } from './dmpl';
 
 export type PlotterSimStatus = 'idle' | 'running' | 'paused' | 'alarm';
 
@@ -276,6 +277,11 @@ export class PlotterSimulator {
   /** Partial line (G-code) / statement (HP-GL) carried across write() calls. */
   private buf = '';
 
+  /** DM/PL once a `;:` header has been seen in this session (format 'hpgl'
+   *  covers both languages); the text not yet tokenised is `dbuf`. */
+  private lang: 'hpgl' | 'dmpl' = 'hpgl';
+  private dbuf = '';
+
   constructor(opts: PlotterSimulatorOptions) {
     const timing = opts.timing ?? {};
     this.format = opts.format;
@@ -349,6 +355,8 @@ export class PlotterSimulator {
     this.linesPlayed = 0;
     this.received = 0;
     this.buf = '';
+    this.lang = 'hpgl';
+    this.dbuf = '';
   }
 
   /* ------------------------------------------------------------------ *
@@ -367,8 +375,17 @@ export class PlotterSimulator {
    */
   write(text: string, endOfMessage = false): string[] {
     const out: string[] = [];
-    if (this.format === 'hpgl') this.feedHpgl(text, out);
-    else this.feedGcode(text, out);
+    if (this.format === 'hpgl') {
+      // A `;:` command header is DM/PL — a different language, not a
+      // dialect quirk, so the rest of the session is read with its lexer.
+      if (this.lang !== 'dmpl' && /^\s*;:/.test(this.buf + text)) {
+        this.lang = 'dmpl';
+        this.dbuf = this.buf;
+        this.buf = '';
+      }
+      if (this.lang === 'dmpl') this.feedDmpl(text, out);
+      else this.feedHpgl(text, out);
+    } else this.feedGcode(text, out);
     if (endOfMessage) out.push(...this.flush());
     return out;
   }
@@ -376,12 +393,74 @@ export class PlotterSimulator {
   /** Treat the pending unterminated line / statement as complete. */
   flush(): string[] {
     const out: string[] = [];
+    if (this.lang === 'dmpl') {
+      const rest = this.dbuf;
+      this.dbuf = '';
+      for (const t of lexDmpl(rest, true).tokens) this.dmplStatement(t, out);
+      return out;
+    }
     const tail = this.buf.trim();
     this.buf = '';
     if (!tail) return out;
     if (this.format === 'hpgl') this.statement(tail, out);
     else this.block(tail, out);
     return out;
+  }
+
+  /** DM/PL has no statement terminator other than the next command, so a
+   * command that runs to the end of a chunk waits for the rest of it. */
+  private feedDmpl(text: string, out: string[]): void {
+    const all = this.dbuf + text;
+    const { tokens, consumed } = lexDmpl(all, false);
+    this.dbuf = all.slice(consumed);
+    for (const t of tokens) this.dmplStatement(t, out);
+  }
+
+  private dmplStatement(t: DmplToken, out: string[]): void {
+    this.received++;
+    try {
+      this.execDmpl(t, out);
+    } finally {
+      this.lineDone();
+    }
+  }
+
+  /** The observed semantics of the Chinese DM/PL boards: `;:H` re-origins
+   *  at the head, `V` is ignored, nothing is answered, unknown commands
+   *  pass in silence (these boards report no error word). */
+  private execDmpl(t: DmplToken, _out: string[]): void {
+    switch (t.kind) {
+      case 'header':
+      case 'other':
+        break;
+      case 'home':
+        this.setPen(false);
+        this.offX = this.mx;
+        this.offY = this.my;
+        this.justInit = true;
+        break;
+      case 'mode':
+        this.relative = !t.absolute;
+        break;
+      case 'move':
+        if (t.down !== null) this.setPen(t.down);
+        this.hpglMoves(t.args);
+        break;
+      case 'force':
+        this.forceN = t.value;
+        break;
+      case 'speed':
+        this.speedN = t.value;
+        break;
+      case 'pen':
+        this.penNo = t.value;
+        break;
+      case 'end':
+        this.setPen(false);
+        this.lastError = 0;
+        this.alarm = false;
+        break;
+    }
   }
 
   private feedHpgl(text: string, out: string[]): void {

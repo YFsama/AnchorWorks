@@ -66,8 +66,9 @@ export function PlotterHomePane({
   // Sending is possible from "open" too: the job itself proves the link.
   const linkUp = conn.phase === 'open' || conn.phase === 'verified';
   // Roland / Graphtec dialects carry force and speed in the job header; the
-  // bare HP-GL of pen plotters has no such commands (panel-only).
-  const panelOnly = format === 'gcode' || opts.dialect === 'bare';
+  // bare HP-GL of pen plotters has no such commands, and no Chinese DM/PL
+  // board is documented to take them (panel-only).
+  const panelOnly = format === 'gcode' || opts.dialect === 'bare' || opts.dialect === 'dmpl';
   const materialLengthInUnit = unit === 'mm' ? paperHeightMm : paperHeightMm / 25.4;
   const chip = (active: boolean) => `rounded border px-2 py-0.5 text-[11px] transition ${active ? 'border-accent2 bg-accent2/10 text-accent2' : 'border-border text-muted hover:text-ink hover:border-accent2/60'}`;
 

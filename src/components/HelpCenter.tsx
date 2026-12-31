@@ -2581,6 +2581,7 @@ function buildTopics(t: (k: string) => string): Topic[] {
             <li><strong>Liyu 力宇 TC / TMC</strong> — fixed at <strong>19200</strong>, not 9600; the USB is the plotter’s own CDC, not a CH340. The SC series is 9600: use the clone profile.</li>
             <li><strong>Vicsign</strong> — 38400; the origin is the lower-right corner and X grows leftward, so a job “at the blade” comes out mirrored unless Mirror is on.</li>
             <li><strong>Creation PCut / KingCut</strong> — 9600 or 38400 (a panel setting); a CT630 lifts the blade on <code>PU x,y</code> but does not travel — the app sends <code>PU;</code> then <code>PAx,y;</code> for every move.</li>
+            <li><strong>DM/PL boards</strong> — the Refine RH360 and the Vevor KH-870 take DM/PL only, and some Creation / Liyu / Jinka boards cut more reliably in it. Pick the <strong>DM/PL boards (China)</strong> profile or the <strong>DM-PL</strong> command type: the job is then written in DM/PL (<code>;:H A L0 ECN</code>, <code>U x,y</code> / <code>D x,y</code>, <code>@</code>). <em>Built from driver sources and board captures — not run on a real board yet</em>: make a test cut on scrap first. Force and speed are set on the panel.</li>
           </UL>
           <P>
             All of them keep flow control on <strong>none (paced)</strong>:

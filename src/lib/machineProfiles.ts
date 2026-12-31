@@ -3,8 +3,8 @@
  * grbl (G-code) engravers / pen plotters.
  *
  * A profile bundles everything that differs between cutter brands beyond
- * the three dialects the HP-GL generator already knows (bare /
- * roland-camm / graphtec-fc): the recommended serial knobs (most Chinese
+ * the dialects the HP-GL generator already knows (bare /
+ * roland-camm / graphtec-fc / dmpl): the recommended serial knobs (most Chinese
  * clones ONLY work at 9600 with no flow control), brand force/speed
  * commands, what to send right after connecting, the eject command, and
  * operator notes ("quirks") from the field.
@@ -236,7 +236,7 @@ export const MACHINE_PROFILES: MachineProfile[] = [
     panelOnly: false,
     quirks: [
       'The TC/TMC manual fixes the baud at 19200 — not 9600 like most clones. The SC series is 9600: use the Roland-compatible (China) profile for it.',
-      'Understands DM/PL and HP-GL; Cadlink ships it as a DM-PL device. HP-GL cuts fine here; DM-PL output is on the backlog.',
+      'Understands DM/PL and HP-GL; Cadlink ships it as a DM-PL device. HP-GL cuts fine here; DM-PL is the "DM/PL boards" profile / machine command type.',
       'USB is the plotter’s own CDC ("CDC RS-232 Emulation Demo"), not a CH340 — it gets no cutter-adapter hint, so pick the port by hand the first time.',
       'Use either USB or the COM port, never both at once (manual). The origin is the carriage position when LOCAL is confirmed; the 8 MB buffer keeps a job through a power-off.',
       'SignTools sets hardware RTS/CTS. Fine on a cable that wires CTS; otherwise none (paced) works either way.',
@@ -285,8 +285,30 @@ export const MACHINE_PROFILES: MachineProfile[] = [
       'CT models run at 9600 (SignTools); CS-1200 / KingCut / some PCut boards are reported at 38400 — both are panel settings, so try the other rate if the head stays still.',
       'A CT630 lifts the blade on "PU x,y" but does not travel: it needs "PU;" then "PAx,y;" — the form this app sends for every move.',
       'FTDI cable. Working drivers assert DTR and RTS on open and keep writes under ~4 KB — if nothing moves, assert DTR/RTS in the console.',
-      '"DM/PL is more reliable" is the field report for some boards; HP-GL cuts on all of them here, DM-PL output is on the backlog.',
+      '"DM/PL is more reliable" is the field report for some boards: switch the machine command type to DM-PL (the DM/PL boards profile) if a job misbehaves in HP-GL.',
       'SignTools sets hardware RTS/CTS. Fine on a cable that wires CTS; otherwise none (paced) works either way.',
+    ],
+  },
+  {
+    id: 'dmpl-boards',
+    brand: 'DM/PL boards (China)',
+    label: 'DM-PL — Refine RH360, Vevor KH-870, and any board set to DM/PL',
+    models: 'Refine RH360, Vevor KH-870 / KH-720, Jinka JK (DM/PL setting), Creation PCut (DM/PL), Liyu (DM/PL), US Cutter MH',
+    dialect: 'dmpl',
+    baud: 9600,
+    flowControl: 'none',
+    defaultForce: 0,
+    defaultSpeed: 0,
+    connectInit: () => ';:H A L0 ECN',
+    statusQueries: false,
+    panelOnly: true,
+    quirks: [
+      'DM/PL output is built from InkCut, the EAGLE driver and board captures and has NOT been run on a real board yet — test with the test cut on scrap first, and send a diagnostic report either way.',
+      'The header makes the blade\'s position the origin and the job starts there. Leave the head where the cut should begin.',
+      'Force and speed are set on the panel: no Chinese DM/PL board is documented to take BP / V over the link.',
+      'Coordinates are 0.025 mm steps, absolute and never negative; one command per line, back to the origin at the end.',
+      'On the Vevor KH-870 the first coordinate moves the media, not the carriage: if the test square comes out rotated, this board is the reason.',
+      'The Vevor KH-870 with the 0483:5750 USB id is a printer-class device with no COM port — switch its USB mode to Virtual COM first.',
     ],
   },
   {

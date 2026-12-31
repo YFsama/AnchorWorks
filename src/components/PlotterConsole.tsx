@@ -9,7 +9,8 @@ import { toast } from '../lib/toast';
 import { download } from '../lib/io';
 import { PlotterLink, lineRateBytesPerSec, runWithPortProbe, toHex, type FlowControl } from '../lib/plotterLink';
 import type { NativeSerialPort } from '../lib/plotter';
-import { QUICK_COMMANDS, buildForceSpeed, buildJog, buildMoveTo, buildSetOrigin, decodeReply, isQueryCommand, parsePageReply, parsePositionReply, parseTravelReply, type MachinePosition, type QuickCommand } from '../lib/hpglDebug';
+import { quickCommandsFor, buildForceSpeed, buildJog, buildMoveTo, buildSetOrigin, decodeReply, isQueryCommand, parsePageReply, parsePositionReply, parseTravelReply, type MachinePosition, type QuickCommand } from '../lib/hpglDebug';
+import { snippetLang } from '../lib/dmpl';
 import { buildDiagnosticsReport, probeBaud, runConnectionSelfTest, type DiagStep } from '../lib/plotterDiag';
 import { runAutoSetup, parseGrblSettings, type AutoSetupResult, type GrblSetting } from '../lib/plotterAutoSetup';
 import { chipForPort, identifyMachine, type IdentifyResult } from '../lib/plotterIdentify';
@@ -101,6 +102,8 @@ function JogKey({ Icon, label, disabled, onStart, onEnd, jog }: {
 export interface PlotterConsoleProps {
   link: PlotterLink;
   format: 'gcode' | 'hpgl';
+  /** HP-GL dialect — 'dmpl' writes the snippets and quick commands in DM/PL. */
+  dialect?: 'bare' | 'roland-camm' | 'graphtec-fc' | 'dmpl';
   /** Switch the output format (auto-detect applies the machine's language). */
   setFormat: (f: 'gcode' | 'hpgl') => void;
   unit: 'mm' | 'in';
@@ -201,6 +204,9 @@ async function queriesSettled(link: PlotterLink, maxMs: number): Promise<void> {
 }
 
 export function PlotterConsole(props: PlotterConsoleProps) {
+  // The language the snippets (jog, move-to, set origin) and the quick
+  // commands are written in: DM/PL when the machine command type is DM-PL.
+  const lang = snippetLang(props.format, props.dialect);
   const {
     link, format, setFormat, unit, native, webSerial, sending,
     nativePorts, selectedPort, setSelectedPort, refreshPorts, portsLoading, portsError,
@@ -571,15 +577,15 @@ export function PlotterConsole(props: PlotterConsoleProps) {
       const dir = map[e.key];
       if (!dir) return;
       e.preventDefault();
-      execMove(buildJog(format, dir[0] * (e.shiftKey ? 1 : jogStep), dir[1] * (e.shiftKey ? 1 : jogStep), unit, feedRate));
+      execMove(buildJog(lang, dir[0] * (e.shiftKey ? 1 : jogStep), dir[1] * (e.shiftKey ? 1 : jogStep), unit, feedRate));
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connected, sending, jobBusy, format, unit, feedRate, jogStep]);
+  }, [connected, sending, jobBusy, lang, unit, feedRate, jogStep]);
 
   const runQuick = (cmd: QuickCommand) => {
-    const text = cmd.id === 'force-speed' ? (forceSpeedCommand || buildForceSpeed(force, speed)) : cmd.command;
+    const text = cmd.id === 'force-speed' ? (forceSpeedCommand || buildForceSpeed(force, speed, lang)) : cmd.command;
     if (!text) {
       if (cmd.id === 'force-speed') toast.info(t('This machine sets force/speed on its panel — nothing to send.'));
       return;
@@ -950,7 +956,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
     // lazily so later jogs get the same off-page warning (skipped, not
     // an error, when the controller doesn't answer them).
     if (format === 'gcode' && position && !page) void fetchTravelPage();
-    execMove(buildJog(format, dx * jogStep, dy * jogStep, unit, feedRate));
+    execMove(buildJog(lang, dx * jogStep, dy * jogStep, unit, feedRate));
   };
 
   // Press-and-hold jog (pointer): the first move goes out on pointer-down,
@@ -988,7 +994,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
     held.delay = window.setTimeout(() => {
       held.repeat = window.setInterval(() => {
         if (link.status !== 'connected' || sendingRef.current || jobBusyRef.current) { stopHold(); return; }
-        execMove(buildJog(format, dx * jogStep, dy * jogStep, unit, feedRate));
+        execMove(buildJog(lang, dx * jogStep, dy * jogStep, unit, feedRate));
       }, JOG_REPEAT_MS);
     }, JOG_HOLD_DELAY_MS);
     holdRef.current = held;
@@ -999,7 +1005,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
   const submitMoveTo = () => {
     const m = moveTo.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
     if (!m) { toast.warn(t('Enter coordinates as X,Y — e.g. 25,10.'), { title: t('Move to coordinates') }); return; }
-    execMove(buildMoveTo(format, Number(m[1]), Number(m[2]), unit, feedRate));
+    execMove(buildMoveTo(lang, Number(m[1]), Number(m[2]), unit, feedRate));
   };
 
   /** Soft guard: when the live position and page limits are known (auto
@@ -1209,7 +1215,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
   // Unlinked: the scan's story. Linked: which machine answered.
   const machineLine = connected ? identifyLine() : scanLine();
 
-  const quickCommands = QUICK_COMMANDS.filter(cmd => !cmd.formats || cmd.formats.includes(format));
+  const quickCommands = quickCommandsFor(lang);
   // Direction-filtered view of the log (the copy/download exports stay full).
   const filteredEntries = dirFilter === 'all'
     ? entries
@@ -1454,7 +1460,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
                 <JogKey Icon={ArrowUp} label={t('Move up')} disabled={sending || jobBusy} onStart={startHold} onEnd={stopHold} jog={jog} />
                 <span />
                 <JogKey Icon={ArrowLeft} label={t('Move left')} disabled={sending || jobBusy} onStart={startHold} onEnd={stopHold} jog={jog} />
-                <button type="button" className="btn p-1! flex items-center justify-center" onClick={() => execMove(buildSetOrigin(format))} disabled={sending || jobBusy} title={t('Set the current carriage position as origin')} aria-label={t('Set origin')}><Crosshair size={11} aria-hidden="true" /></button>
+                <button type="button" className="btn p-1! flex items-center justify-center" onClick={() => execMove(buildSetOrigin(lang))} disabled={sending || jobBusy} title={t('Set the current carriage position as origin')} aria-label={t('Set origin')}><Crosshair size={11} aria-hidden="true" /></button>
                 <JogKey Icon={ArrowRight} label={t('Move right')} disabled={sending || jobBusy} onStart={startHold} onEnd={stopHold} jog={jog} />
                 <span />
                 <JogKey Icon={ArrowDown} label={t('Move down')} disabled={sending || jobBusy} onStart={startHold} onEnd={stopHold} jog={jog} />
@@ -1509,7 +1515,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
                 <button
                   type="button"
                   className="btn py-0.5! px-1.5! text-[10px]!"
-                  onClick={() => { void exec(buildMoveTo(format, 0, 0, unit, feedRate)); }}
+                  onClick={() => { void exec(buildMoveTo(lang, 0, 0, unit, feedRate)); }}
                   disabled={sending || jobBusy}
                   title={t('Return the carriage to the origin (0,0).')}
                 >
@@ -1666,7 +1672,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
           {refOpen && (
             <div className="mt-1 rounded border border-border bg-panel px-2 py-1 text-[10px]">
               <div className="mb-1 text-muted">
-                {t('Commands for')} {format === 'hpgl' ? 'HP-GL' : 'grbl G-code'} ·
+                {t('Commands for')} {lang === 'dmpl' ? 'DM-PL' : format === 'hpgl' ? 'HP-GL' : 'grbl G-code'} ·
                 {' '}{t('Type raw text below; queries automatically wait for the reply.')}
               </div>
               <div className="max-h-32 overflow-y-auto divide-y divide-border/40">

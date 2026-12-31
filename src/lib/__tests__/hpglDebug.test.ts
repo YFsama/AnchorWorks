@@ -19,7 +19,7 @@ import {
   parsePageReply,
   parseTravelReply,
   sniffFormat,
-  QUICK_COMMANDS,
+  QUICK_COMMANDS, quickCommandsFor,
 } from '../hpglDebug';
 import { zhDict } from '../i18n-zh';
 
@@ -392,8 +392,11 @@ describe('describeStep', () => {
       '!PG;', 'PU;PA0,0;',
     ];
     const gcode = ['G21', 'G20', 'G90', 'G91', 'F1500', '$H', 'M30', 'G0 X10 Y10', 'G1 X10 Y10', 'M3 S1000'];
+    const dmpl = [';:H A L0 ECN', ';: A L0 ECN', 'U 400,800', 'D 800,800', 'U -40,0', ';:I\nU 40,0', 'BP60', 'V20', 'P1', 'L0', 'EC1', '@', 'ZZ1'];
     const keys = new Set<string>(Object.values(CAUTION_TEXT));
     for (const stmt of hpgl) for (const step of simulateMachineCode('hpgl', stmt, 'mm').steps) keys.add(describeStep(step).key);
+    for (const stmt of dmpl) for (const step of simulateMachineCode('hpgl', stmt, 'mm').steps) keys.add(describeStep(step).key);
+    for (const cmd of quickCommandsFor('dmpl')) keys.add(cmd.label);
     for (const stmt of gcode) for (const step of simulateMachineCode('gcode', stmt, 'mm').steps) keys.add(describeStep(step).key);
     expect(keys.size).toBeGreaterThan(25);
     const missing = [...keys].filter(k => !(k in zhDict));

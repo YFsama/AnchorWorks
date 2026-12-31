@@ -25,6 +25,7 @@ import { getSharedPlotterLink, LinkOpenError, toLinkOpenError, type FlowControl,
 import { readableOpenFailure } from './plotterGate';
 import { buildNudge, classifyReply, connectReducer, initialConnectState, type ConnectAction, type ConnectState } from './plotterConnect';
 import { isTauri } from './runtime';
+import { snippetLang, type SnippetLang } from './dmpl';
 import { WEB_PORT, saveLastLink } from './plotterScan';
 
 /** How long the working-area probe waits for an answer. */
@@ -66,6 +67,8 @@ const listenToLink = (): void => {
 
 export interface ConnectCutterOptions {
   format: 'gcode' | 'hpgl';
+  /** HP-GL dialect — 'dmpl' makes the nudge DM/PL. */
+  dialect?: 'bare' | 'roland-camm' | 'graphtec-fc' | 'dmpl';
   baud: number;
   flowControl?: FlowControl;
   /** OS port path (native). Omitted: the link picks the only USB port or asks the browser. */
@@ -156,13 +159,13 @@ export async function connectCutter(opts: ConnectCutterOptions): Promise<Connect
 
 /** Make the head move so the operator can SEE the line works. Only from a
  *  link that is up; the state says "sent" until the operator answers. */
-export async function nudgeCutter(format: 'gcode' | 'hpgl', unit: 'mm' | 'in'): Promise<void> {
+export async function nudgeCutter(lang: SnippetLang, unit: 'mm' | 'in'): Promise<void> {
   const link = getSharedPlotterLink();
   if (link.status !== 'connected') return;
   listenToLink();
   dispatch({ type: 'nudge-sent' });
   try {
-    await link.send(buildNudge(format, unit));
+    await link.send(buildNudge(lang, unit));
   } catch (e) {
     dispatch({ type: 'failed', detail: (e as Error).message });
   }
@@ -186,7 +189,7 @@ export async function disconnectCutter(): Promise<void> {
 export async function reconnectAtBaud(baud: number, opts: ConnectCutterOptions): Promise<ConnectOutcome> {
   await disconnectCutter();
   const outcome = await connectCutter({ ...opts, baud, auto: false });
-  if (outcome.ok && state.phase === 'open') await nudgeCutter(opts.format, opts.unit ?? 'mm');
+  if (outcome.ok && state.phase === 'open') await nudgeCutter(snippetLang(opts.format, opts.dialect), opts.unit ?? 'mm');
   return outcome;
 }
 

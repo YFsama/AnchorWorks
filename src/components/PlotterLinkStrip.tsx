@@ -25,6 +25,7 @@ import { WEB_PORT } from '../lib/plotterScan';
 import { chipForPort } from '../lib/plotterIdentify';
 import { openFailureHint } from '../lib/plotterGate';
 import type { NativeSerialPort } from '../lib/plotter';
+import { snippetLang } from '../lib/dmpl';
 
 /** ` · CH340/CH341 ★cutter` for a port behind a known adapter, '' otherwise. */
 const chipTag = (p: NativeSerialPort): string => {
@@ -35,6 +36,8 @@ const chipTag = (p: NativeSerialPort): string => {
 
 interface PlotterLinkStripProps {
   format: 'gcode' | 'hpgl';
+  /** HP-GL dialect — 'dmpl' writes the nudge in DM/PL. */
+  dialect?: 'bare' | 'roland-camm' | 'graphtec-fc' | 'dmpl';
   unit: 'mm' | 'in';
   baud: number;
   /** Desktop shell: ports can be listed and opened without a prompt. */
@@ -64,7 +67,7 @@ interface PlotterLinkStripProps {
 }
 
 export function PlotterLinkStrip({
-  format, unit, baud, native, ports, portsLoading, machineLabel,
+  format, dialect, unit, baud, native, ports, portsLoading, machineLabel,
   onConnect, onDisconnect, onRescan, onTryBaud, onOpenMachine, autoConnect, onToggleAutoConnect, slowLink = false, onToggleSlowLink, busy = false,
 }: PlotterLinkStripProps) {
   const t = useT();
@@ -87,7 +90,7 @@ export function PlotterLinkStrip({
   const rates = CUTTER_BAUD_LADDER.filter(b => b !== baud);
   const openHint = conn.phase === 'error' ? openFailureHint(conn.detail) : null;
 
-  const nudge = () => { void nudgeCutter(format, unit); };
+  const nudge = () => { void nudgeCutter(snippetLang(format, dialect), unit); };
 
   const dot = simulated || conn.phase === 'verified'
     ? 'bg-success'

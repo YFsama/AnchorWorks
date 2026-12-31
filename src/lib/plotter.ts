@@ -7,6 +7,7 @@ import { exportSVG } from './io';
 import { useEditor } from '../store/editor';
 import { optimizeOrder, mirrorPolys, applyOvercut, applyBladeOffset, reversePolys, sortInsideFirst } from './cutOptimize';
 import { applyDriftCompensation } from './cutDrift';
+import { DMPL_END, DMPL_INIT, DMPL_INIT_HOME, dmplPolyline, dmplTravel } from './dmpl';
 import { isTauri, callNative } from './runtime';
 
 /**
@@ -24,8 +25,21 @@ import { isTauri, callNative } from './runtime';
  *   graphtec-fc    - `IN; SP1; FS<force>; VS<speed>; PA; ... ; SP0;`
  *                    Graphtec FC series cutters and Graphtec-compatible
  *                    third parties (Cutting Master, Robo Master).
+ *   dmpl           - DM/PL, the other language Chinese boards speak:
+ *                    `;:H A L0 ECN` then one `U x,y` / `D x,y` per point,
+ *                    `U 0,0` and `@`. Refine RH360 and Vevor KH-870 take
+ *                    nothing else. Built from InkCut, EAGLE and board
+ *                    captures — not yet run on a board (see dmpl.ts).
  */
-export type HpglDialect = 'bare' | 'roland-camm' | 'graphtec-fc';
+export type HpglDialect = 'bare' | 'roland-camm' | 'graphtec-fc' | 'dmpl';
+
+/** The dialect's short name, as the readouts show it. */
+export const HPGL_DIALECT_LABEL: Record<HpglDialect, string> = {
+  bare: 'Bare HP-GL',
+  'roland-camm': 'Roland dialect',
+  'graphtec-fc': 'Graphtec dialect',
+  dmpl: 'DM-PL',
+};
 
 export interface PlotterOptions {
   unit: 'mm' | 'in';
@@ -274,7 +288,7 @@ function sanitizePlotterOptions(o: Partial<PlotterOptions>): PlotterOptions {
     copyGapUnits: num(o.copyGapUnits, d.copyGapUnits!, 0, 1000),
     ...(typeof o.initialize === 'boolean' ? { initialize: o.initialize } : {}),
     curveTolerance: num(o.curveTolerance, d.curveTolerance, 0.01, 20),
-    dialect: o.dialect === 'roland-camm' || o.dialect === 'graphtec-fc' ? o.dialect : 'bare',
+    dialect: o.dialect === 'roland-camm' || o.dialect === 'graphtec-fc' || o.dialect === 'dmpl' ? o.dialect : 'bare',
     rolandOvercutUnits: num(o.rolandOvercutUnits, d.rolandOvercutUnits, 0, 200),
     graphtecForce: num(o.graphtecForce, d.graphtecForce, 0, 500),
     graphtecSpeed: num(o.graphtecSpeed, d.graphtecSpeed, 0, 200),
@@ -785,8 +799,11 @@ function armsRegistrationBlock(arms: NonNullable<PlotterOptions['arms']>): strin
  *  moves (InkCut #425) — every board takes the two-statement form. */
 export const hpglTravel = (x: number, y: number): string => `PU;PA${Math.round(x)},${Math.round(y)};`;
 
-/** Generate HPGL (HP-GL pen plotter language). Units = plotter units (~1016/inch). */
+/** Generate HPGL (HP-GL pen plotter language). Units = plotter units (~1016/inch).
+ *  The `dmpl` dialect is DM/PL rather than HP-GL — same geometry pipeline,
+ *  another language (`generateDMPL`). */
 export function generateHPGL(polylines: Polyline[], opts: PlotterOptions): string {
+  if (opts.dialect === 'dmpl') return generateDMPL(polylines, opts);
   if (opts.arms && (opts.dialect ?? 'bare') !== 'graphtec-fc') {
     throw new Error('ARMS registration marks require the Graphtec dialect.');
   }
@@ -809,6 +826,32 @@ export function generateHPGL(polylines: Polyline[], opts: PlotterOptions): strin
   // Leave ARMS mode after the footer — the Graphtec footer is a plain park
   // (`PU0,0; SP0;`, no `!PG` eject), so TB0 is the job's last statement.
   if (opts.arms) parts.push('TB0\x03');
+  return parts.join('\n');
+}
+
+/** Generate DM/PL for the boards that do not take HP-GL (see dmpl.ts for the
+ *  sources). Same placement and units as the HP-GL dialects; what differs:
+ *
+ *  • The header's `H` makes the blade's current position the origin — the
+ *    'job' placement contract, "start where I put the head", made real by
+ *    the machine. It is left out for 'page' placement (the origin must stay
+ *    where the panel has it) and for the calibration patterns
+ *    (`initialize: false`), which exist to check an origin the operator set.
+ *  • No force or speed: no Chinese DM/PL board is documented to honour
+ *    BP / V (the Vevor KH-870 ignores V), so the job never guesses.
+ *  • Coordinates are never negative: these boards reject them, and the
+ *    placement stage has already brought the job to the origin.
+ *  • One statement per line, then back to the origin and `@`. */
+function generateDMPL(polylines: Polyline[], opts: PlotterOptions): string {
+  const { unitsPerInput } = pageFootprint(polylines, opts);
+  const home = opts.initialize !== false && (opts.placement ?? 'job') !== 'page';
+  const parts: string[] = [home ? DMPL_INIT_HOME : DMPL_INIT];
+  const step = (v: number) => Math.max(0, Math.round(v * unitsPerInput));
+  for (const pl of polylines) {
+    if (pl.points.length < 2) continue;
+    parts.push(...dmplPolyline(pl.points.map(([x, y]) => [step(x), step(y)] as [number, number])));
+  }
+  parts.push(dmplTravel(0, 0), DMPL_END);
   return parts.join('\n');
 }
 
@@ -1013,8 +1056,11 @@ export function buildTestCut(format: 'gcode' | 'hpgl', opts: PlotterOptions): st
  * Graphtec) and restores the configured force at the end.
  *
  * G-code pen plotters have no force concept — they get the plain test cut.
+ * So do DM/PL boards: no Chinese DM/PL board is documented to take a force
+ * command over the link (BP is classic DM/PL only), and a strip of squares
+ * that all cut at the panel's pressure proves nothing.
  * Placed and sent like the test cut (see buildTestCut): where the blade is,
- * no `IN;`, no sheet feed.
+ * no reset, no sheet feed.
  */
 export function buildForceTest(
   format: 'gcode' | 'hpgl',
@@ -1023,7 +1069,7 @@ export function buildForceTest(
   step = 10,
   count = 5,
 ): string {
-  if (format === 'gcode') return buildTestCut(format, opts);
+  if (format === 'gcode' || opts.dialect === 'dmpl') return buildTestCut(format, opts);
   count = Math.max(1, Math.min(12, Math.round(count)));
   step = Math.max(1, Math.round(step));
   startForce = Math.max(1, Math.round(startForce));

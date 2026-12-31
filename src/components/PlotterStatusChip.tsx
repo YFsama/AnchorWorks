@@ -281,6 +281,7 @@ export function PlotterStatusChip() {
     try {
       const out = await connectCutter({
         format,
+        dialect: prefs.opts?.dialect, // 'dmpl' → the nudge goes out in DM/PL
         baud: initialBaud(prefs.baud, { format, profileId: prefs.profileId, manual: prefs.baudManual }),
         flowControl: prefs.flowControl ?? 'none',
         portPath: native ? (prefs.lastPort || loadLastLink()?.port || undefined) : undefined,

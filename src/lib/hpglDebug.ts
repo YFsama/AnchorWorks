@@ -12,7 +12,11 @@
  *     and grbl `error:N` / `<Idle|MPos:…>` status reports.
  *
  * HP-GL plotter-unit facts used throughout: 40 units/mm (1016/inch).
+ * DM/PL (the `dmpl` dialect) goes through the same builders: they take a
+ * `SnippetLang`, and the lexer in dmpl.ts is what reads DM/PL back.
  */
+
+import { DMPL_END, DMPL_INIT_HOME, DMPL_JOG, DMPL_MOVE_TO, DMPL_PEN_UP, DMPL_SET_ORIGIN, DMPL_SILENT, isDmpl, lexDmpl, type DmplToken, type SnippetLang } from './dmpl';
 
 export type OutputFormat = 'gcode' | 'hpgl';
 
@@ -25,10 +29,16 @@ export interface QuickCommand {
   /** True when the device answers and the console should await a reply. */
   expectsReply: boolean;
   formats?: Array<OutputFormat>;
+  /** Languages this command is written in, when it is not one of the two
+   *  output formats (DM/PL). Replaces `formats` for filtering. */
+  langs?: Array<SnippetLang>;
 }
 
 /** One-click machine commands for the console toolbar. */
 export const QUICK_COMMANDS: QuickCommand[] = [
+  { id: 'dmpl-origin', label: 'Origin here', command: `${DMPL_INIT_HOME}\n`, description: 'DM/PL header: make the blade\'s position the origin, then absolute coordinates.', expectsReply: false, langs: ['dmpl'] },
+  { id: 'dmpl-pen-up', label: 'Pen up', command: `${DMPL_PEN_UP}\n`, description: 'Raise the pen / blade immediately (DM/PL U).', expectsReply: false, langs: ['dmpl'] },
+  { id: 'dmpl-end', label: 'End plot', command: `${DMPL_END}\n`, description: 'End the plot now (DM/PL @) — the board drops what is left in its buffer.', expectsReply: false, langs: ['dmpl'] },
   { id: 'init', label: 'Initialize', command: 'IN;', description: 'Reset the machine to power-on defaults (IN).', expectsReply: false, formats: ['hpgl'] },
   { id: 'pen-up', label: 'Pen up', command: 'PU;', description: 'Raise the pen / blade immediately.', expectsReply: false, formats: ['hpgl'] },
   { id: 'blade-tap', label: 'Blade tap', command: 'PD;PU;', description: 'Lower the blade for a moment to mark the current spot — the classic way to find origin on scrap.', expectsReply: false, formats: ['hpgl'] },
@@ -49,12 +59,20 @@ export const QUICK_COMMANDS: QuickCommand[] = [
   { id: 'eject', label: 'Eject', command: '!PG;', description: 'Eject / advance the sheet (Roland CAMM !PG).', expectsReply: false, formats: ['hpgl'] },
 ];
 
+/** The quick commands written in the machine's language: the HP-GL set for
+ *  HP-GL, the DM/PL set (and no HP-GL at all) for DM/PL. */
+export function quickCommandsFor(lang: SnippetLang): QuickCommand[] {
+  return QUICK_COMMANDS.filter(cmd => (cmd.langs ?? cmd.formats)?.includes(lang as OutputFormat) ?? true);
+}
+
 /** Jog the carriage by `dx`/`dy` in the operator's unit (Y up). Pen stays
  *  up, and HP-GL is left in absolute mode (`PA;` after the relative move):
- *  the next "move to coordinates" or job must not inherit `PR`. */
-export function buildJog(format: OutputFormat, dx: number, dy: number, unit: 'mm' | 'in', feedMmMin = 3000): string {
+ *  the next "move to coordinates" or job must not inherit `PR`. DM/PL does
+ *  the same with `I` … `;:A`. */
+export function buildJog(format: SnippetLang, dx: number, dy: number, unit: 'mm' | 'in', feedMmMin = 3000): string {
+  const per = unit === 'mm' ? 40 : 1016; // plotter units / DM-PL steps per unit
+  if (format === 'dmpl') return DMPL_JOG(dx * per, dy * per);
   if (format === 'hpgl') {
-    const per = unit === 'mm' ? 40 : 1016; // HP-GL plotter units per unit
     return `PU;PR${Math.round(dx * per)},${Math.round(dy * per)};PA;`;
   }
   const feed = Math.max(100, Math.round(feedMmMin));
@@ -63,12 +81,14 @@ export function buildJog(format: OutputFormat, dx: number, dy: number, unit: 'mm
 }
 
 /** Lift the blade / stop motion — sent when the operator cancels a job. */
-export function buildAbortSnippet(format: OutputFormat): string {
+export function buildAbortSnippet(format: SnippetLang): string {
+  if (format === 'dmpl') return `${DMPL_PEN_UP}\n`;
   return format === 'hpgl' ? 'PU;' : '!';
 }
 
 /** Set the current carriage position as origin. */
-export function buildSetOrigin(format: OutputFormat): string {
+export function buildSetOrigin(format: SnippetLang): string {
+  if (format === 'dmpl') return DMPL_SET_ORIGIN;
   return format === 'hpgl' ? 'IP;' : 'G92 X0 Y0';
 }
 
@@ -78,10 +98,11 @@ export function buildSetOrigin(format: OutputFormat): string {
  *  by another program) must not turn this into a relative move. The move
  *  itself is `PU;` then `PAx,y;` — the one form every board moves on (see
  *  `hpglTravel` in plotter.ts: `PUx,y` alone lifts but does not travel on a
- *  Creation CT630). */
-export function buildMoveTo(format: OutputFormat, x: number, y: number, unit: 'mm' | 'in', feedMmMin = 3000): string {
+ *  Creation CT630). DM/PL: `;:A` for the same reason, then `U x,y`. */
+export function buildMoveTo(format: SnippetLang, x: number, y: number, unit: 'mm' | 'in', feedMmMin = 3000): string {
+  const per = unit === 'mm' ? 40 : 1016;
+  if (format === 'dmpl') return DMPL_MOVE_TO(x * per, y * per);
   if (format === 'hpgl') {
-    const per = unit === 'mm' ? 40 : 1016;
     return `PA;PU;PA${Math.round(x * per)},${Math.round(y * per)};`;
   }
   const modal = unit === 'mm' ? 'G21' : 'G20';
@@ -89,8 +110,10 @@ export function buildMoveTo(format: OutputFormat, x: number, y: number, unit: 'm
   return `$J=G90 ${modal} X${x.toFixed(digits)} Y${y.toFixed(digits)} F${Math.max(100, Math.round(feedMmMin))}`;
 }
 
-/** The FS/VS values the dialog collected, as an immediate HP-GL statement. */
-export function buildForceSpeed(force: number, speed: number): string {
+/** The FS/VS values the dialog collected, as an immediate HP-GL statement
+ *  (nothing for DM/PL: force and speed are set on those boards' panels). */
+export function buildForceSpeed(force: number, speed: number, lang: SnippetLang = 'hpgl'): string {
+  if (lang === 'dmpl') return '';
   const parts: string[] = [];
   if (force > 0) parts.push(`FS${Math.round(force)};`);
   if (speed > 0) parts.push(`VS${Math.round(speed)};`);
@@ -103,12 +126,23 @@ export function buildForceSpeed(force: number, speed: number): string {
  *  any real job: everything travels with the pen/blade up except one tap
  *  in the centre so the operator can see where the work area sits.
  *  Coordinates are in mm from the current origin. */
-export function buildCornerTour(format: OutputFormat, w = 100, h = 100, feedMmMin = 3000): string {
+export function buildCornerTour(format: SnippetLang, w = 100, h = 100, feedMmMin = 3000): string {
   const m = 10; // corner inset so the tour works even on small machines
   const x1 = Math.max(m + 1, w - m);
   const y1 = Math.max(m + 1, h - m);
+  const U = (v: number) => Math.round(v * 40); // plotter units / DM-PL steps (mm)
+  if (format === 'dmpl') {
+    // `;:A` keeps a jog's `I` from turning the tour relative; the centre
+    // tap is a D to the point the blade is already on.
+    const cx = U(w / 2), cy = U(h / 2);
+    const go = (x: number, y: number) => `U ${x},${y}`;
+    return [
+      ';:A',
+      go(U(m), U(m)), go(U(x1), U(m)), go(U(x1), U(y1)), go(U(m), U(y1)),
+      go(cx, cy), `D ${cx},${cy}`, 'U 0,0',
+    ].join('\n');
+  }
   if (format === 'hpgl') {
-    const U = (v: number) => Math.round(v * 40); // plotter units (mm)
     const go = (x: number, y: number) => `PU;PA${x},${y};`;
     return [
       'IN;PU;PA;',
@@ -470,6 +504,70 @@ function lintHpgl(code: string, ctx: LintOptions, issues: JobIssue[], stats: Lin
   }
 }
 
+/** DM/PL dry run through the same lexer the replay uses. A job that does
+ *  not start with the `;:` header is reported, not guessed at: the boards
+ *  in command mode and in plot mode read the same letters differently. */
+function lintDmpl(code: string, ctx: LintOptions, issues: JobIssue[], stats: LintStats): void {
+  const per = ctx.unit === 'in' ? 1016 : 40;
+  const tokens = lexDmpl(code, true).tokens;
+  stats.statements = tokens.filter(t => t.kind === 'move' && t.args.length >= 2).length;
+
+  let penDown = false;
+  let relative = false;
+  let x = 0, y = 0;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const mark = (px: number, py: number) => {
+    minX = Math.min(minX, px); maxX = Math.max(maxX, px);
+    minY = Math.min(minY, py); maxY = Math.max(maxY, py);
+  };
+
+  tokens.forEach(t => {
+    if (t.kind === 'home') { x = 0; y = 0; return; }
+    if (t.kind === 'mode') { relative = !t.absolute; return; }
+    if (t.kind === 'other' && !DMPL_SILENT.has(t.name)) {
+      issues.push({ severity: 'warn', message: `Unknown DM/PL command “${t.raw.slice(0, 40)}” — vendor extension or typo.` });
+      return;
+    }
+    if (t.kind !== 'move') return;
+    if (t.down !== null) {
+      penDown = t.down;
+      if (penDown) mark(x, y); // the blade drops where the carriage is
+    }
+    for (let k = 0; k + 1 < t.args.length; k += 2) {
+      x = relative ? x + t.args[k] : t.args[k];
+      y = relative ? y + t.args[k + 1] : t.args[k + 1];
+      stats.penDownMoves += penDown ? 1 : 0;
+      if (penDown) mark(x, y);
+    }
+  });
+
+  if (stats.penDownMoves > 0) {
+    stats.plot = { w: (maxX - minX) / per, h: (maxY - minY) / per };
+  }
+  if (tokens.length === 0) {
+    issues.push({ severity: 'error', message: 'The job is empty — nothing would be sent.' });
+    return;
+  }
+  if (stats.penDownMoves === 0) {
+    issues.push({ severity: 'error', message: 'No pen-down moves — the machine would travel but never cut.' });
+  }
+  if (tokens[0].kind !== 'header') {
+    issues.push({ severity: 'info', message: 'The job does not start with the DM/PL command header (;:) — the board may still be in plot mode from the last job.' });
+  }
+  if (minX < -20 || minY < -20) {
+    issues.push({
+      severity: 'warn',
+      message: `The plot extends ${(Math.max(-minX, -minY) / per).toFixed(1)} ${ctx.unit ?? 'mm'} left/below the origin — check media position and the origin setting.`,
+    });
+  }
+  if (ctx.paperHeightUnits && stats.plot && stats.plot.h > ctx.paperHeightUnits) {
+    issues.push({
+      severity: 'warn',
+      message: `The plot is ${stats.plot.h.toFixed(0)} ${ctx.unit ?? 'mm'} tall but the page is ${ctx.paperHeightUnits} — the cutter may refuse or clip it.`,
+    });
+  }
+}
+
 function lintGcode(code: string, ctx: LintOptions, issues: JobIssue[], stats: LintStats): void {
   const lines = code.split('\n').map(l => l.trim());
   let absolute = true;
@@ -561,8 +659,10 @@ export function lintJob(format: OutputFormat, code: string, ctx: LintOptions = {
     issues.push({ severity: 'error', message: 'The job is empty — nothing would be sent.' });
     return { issues, stats, ok: false };
   }
-  if (format === 'hpgl') lintHpgl(code, ctx, issues, stats);
-  else lintGcode(code, ctx, issues, stats);
+  if (format === 'hpgl') {
+    if (isDmpl(code)) lintDmpl(code, ctx, issues, stats);
+    else lintHpgl(code, ctx, issues, stats);
+  } else lintGcode(code, ctx, issues, stats);
   return { issues, stats, ok: !issues.some(i => i.severity !== 'info') };
 }
 
@@ -743,6 +843,120 @@ function runHpgl(code: string, per: number): MachineRun {
   };
 }
 
+/** The one mnemonic-ish label a DM/PL token carries into a RunStep. */
+function dmplMnemonic(t: DmplToken): string {
+  switch (t.kind) {
+    case 'header': return ';:';
+    case 'home': return 'H';
+    case 'mode': return t.absolute ? 'A' : 'I';
+    case 'move': return t.down === false ? 'U' : t.down === true ? 'D' : 'U';
+    case 'force': return 'BP';
+    case 'speed': return 'V';
+    case 'pen': return 'P';
+    case 'end': return '@';
+    default: return t.name;
+  }
+}
+
+/** DM/PL replay: the same carriage bookkeeping as `runHpgl`, fed from the
+ *  lexer. `H` makes the current position the origin, so the tracked
+ *  coordinates restart at 0,0 there — a later `U 0,0` returns the head to
+ *  where it was when the job began. */
+function runDmpl(code: string, per: number): MachineRun {
+  const tokens = lexDmpl(code, true).tokens;
+  const steps: RunStep[] = [];
+  const cuts: Array<Array<[number, number]>> = [];
+  const travels: Array<Array<[number, number]>> = [];
+  const segs: RunSeg[] = [];
+  let penDown = false;
+  let relative = false;
+  let x = 0, y = 0;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let cutLen = 0, travelLen = 0, penDownMoves = 0;
+  let cut: Array<[number, number]> | null = null;
+  let travel: Array<[number, number]> | null = null;
+
+  const u = (v: number) => v / per;
+  const touch = (px: number, py: number) => {
+    minX = Math.min(minX, px); maxX = Math.max(maxX, px);
+    minY = Math.min(minY, py); maxY = Math.max(maxY, py);
+  };
+  const movePoint = (nx: number, ny: number): number => {
+    touch(x, y); touch(nx, ny);
+    const d = Math.hypot(nx - x, ny - y) / per;
+    if (penDown) {
+      cutLen += d; penDownMoves++;
+      if (!cut) { cut = [[u(x), u(y)]]; cuts.push(cut); segs.push({ pts: cut, penDown: true, stepIndex: steps.length }); }
+      cut.push([u(nx), u(ny)]);
+      travel = null;
+    } else {
+      travelLen += d;
+      if (!travel) { travel = [[u(x), u(y)]]; travels.push(travel); segs.push({ pts: travel, penDown: false, stepIndex: steps.length }); }
+      travel.push([u(nx), u(ny)]);
+      cut = null;
+    }
+    x = nx; y = ny;
+    return d;
+  };
+
+  tokens.forEach(t => {
+    const from: [number, number] = [u(x), u(y)];
+    let kind: StepKind = 'setup';
+    let distance = 0;
+    let moved = false;
+
+    switch (t.kind) {
+      case 'header':
+      case 'force':
+      case 'speed':
+      case 'pen':
+      case 'other':
+        break;
+      case 'home':
+        x = 0; y = 0;
+        break;
+      case 'mode':
+        relative = !t.absolute;
+        break;
+      case 'end':
+        kind = 'end';
+        break;
+      case 'move': {
+        if (t.down !== null) {
+          // The blade drops where the carriage is — the cut run starts there.
+          if (t.down && !penDown) {
+            cut = [[u(x), u(y)]]; cuts.push(cut); travel = null;
+            segs.push({ pts: cut, penDown: true, stepIndex: steps.length });
+          } else if (!t.down && penDown) {
+            cut = null; travel = null;
+          }
+          penDown = t.down;
+        }
+        kind = penDown ? 'cut' : 'travel';
+        for (let k = 0; k + 1 < t.args.length; k += 2) {
+          const nx = relative ? x + t.args[k] : t.args[k];
+          const ny = relative ? y + t.args[k + 1] : t.args[k + 1];
+          distance += movePoint(nx, ny);
+          moved = true;
+        }
+        break;
+      }
+    }
+
+    steps.push({
+      index: steps.length, stmt: t.raw, mnemonic: dmplMnemonic(t),
+      kind, from, to: [u(x), u(y)], penDown, moved,
+      distance: Math.round(distance * 1000) / 1000,
+    });
+  });
+
+  return {
+    steps, cuts, travels, segs,
+    bbox: Number.isFinite(minX) ? { minX: u(minX), minY: u(minY), maxX: u(maxX), maxY: u(maxY) } : null,
+    cutLen, travelLen, penDownMoves,
+  };
+}
+
 function runGcode(code: string): MachineRun {
   // G-code coordinates are already in the operator's unit (per = 1).
   const steps: RunStep[] = [];
@@ -879,7 +1093,9 @@ export function simulateMachineCode(format: OutputFormat, code: string, unit: 'm
   if (!code.trim()) {
     return { steps: [], cuts: [], travels: [], segs: [], bbox: null, cutLen: 0, travelLen: 0, penDownMoves: 0 };
   }
-  if (format === 'hpgl') return runHpgl(code, unit === 'in' ? 1016 : 40);
+  // DM/PL arrives as 'hpgl' (it is a dialect of the HP-GL output); the `;:`
+  // header tells the two apart with no caller having to know.
+  if (format === 'hpgl') return isDmpl(code) ? runDmpl(code, unit === 'in' ? 1016 : 40) : runHpgl(code, unit === 'in' ? 1016 : 40);
   return runGcode(code);
 }
 
@@ -894,7 +1110,7 @@ export interface StepNote {
 }
 
 /** What a statement does that an operator may not expect. */
-export type StepCaution = 'origin-reset' | 'eject' | 'negative' | 'relative';
+export type StepCaution = 'origin-reset' | 'eject' | 'negative' | 'relative' | 'origin-here';
 
 const QUERY_NOTE: Record<string, string> = {
   OA: 'Ask where the carriage is (OA;) — expects a reply.',
@@ -919,6 +1135,7 @@ export const CAUTION_TEXT: Record<StepCaution, string> = {
   eject: 'Feeds the sheet out after this job.',
   negative: 'Negative coordinate: some Chinese boards reject it.',
   relative: 'Relative move: some Chinese boards ignore PR.',
+  'origin-here': 'Moves the origin to where the blade is now — an origin set elsewhere is lost.',
 };
 
 const hasNegative = (stmt: string): boolean => /(^|[^\d.])\s*-\d/.test(stmt);
@@ -946,6 +1163,14 @@ export function describeStep(step: RunStep, unit: 'mm' | 'in' = 'mm'): StepNote 
       if (mn === 'TB') return { key: 'Roland overcut {n} plotter units ({mm} mm).', params: { n: num(0), mm: (Number(num(25)) / 40).toFixed(2) } };
       if (mn === 'CT') return { key: 'Cut-through mode {n}.', params: { n: num(1) } };
       if (mn === 'IP') return { key: 'Declare the current position as the origin.', params: {} };
+      // DM/PL
+      if (mn === 'H') return { key: 'Set the origin at the current blade position (H).', params: {}, caution: 'origin-here' };
+      if (mn === ';:') return { key: 'DM/PL command header.', params: {} };
+      if (mn === 'BP') return { key: 'Set blade pressure to {n}.', params: { n: num(0) } };
+      if (mn === 'V') return { key: 'Set velocity to {n} cm/s.', params: { n: num(0) } };
+      if (mn === 'P') return { key: 'Select pen {n}.', params: { n: num(0) } };
+      if (mn === 'A') return { key: 'Absolute coordinates from here on.', params: {} };
+      if (mn === 'I') return { key: 'Relative (incremental) coordinates from here on.', params: {}, caution: 'relative' };
       if (mn === 'G21') return { key: 'Units: millimetres.', params: {} };
       if (mn === 'G20') return { key: 'Units: inches.', params: {} };
       if (mn === 'G90') return { key: 'Absolute coordinates from here on.', params: {} };
@@ -1067,7 +1292,7 @@ export function parseTravelReply(reply: string): { x: number; y: number } | null
  *  G-code. HP-GL is the fallback — most .plt content has no header. */
 export function sniffFormat(text: string): OutputFormat {
   const head = text.slice(0, 4000).toUpperCase();
-  if (/;(PU|PD|IN|SP|VS|FS)/.test(head) || /^(PU|PD|IN|SP|VS|FS)/m.test(head)) return 'hpgl';
+  if (/;(PU|PD|IN|SP|VS|FS)/.test(head) || /^(PU|PD|IN|SP|VS|FS)/m.test(head) || /^\s*;:/.test(head)) return 'hpgl'; // DM/PL rides in the HP-GL family
   if (/(^|\n)\s*(G0|G1|G2|G3|G20|G21|G90|G91|M3|M5|M30|\$)/.test(head)) return 'gcode';
   return 'hpgl';
 }

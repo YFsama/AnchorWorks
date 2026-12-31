@@ -225,4 +225,34 @@ test.describe('the cutter main line (virtual plotter)', () => {
     await expect(page.locator(CUT_OVERLAY)).toHaveCount(0);
     expectNoPlotterErrors(errors);
   });
+
+  test('⑥ the DM-PL command type: the notice says it is unverified, and the virtual plotter cuts the DM/PL job', async ({ page }) => {
+    test.setTimeout(120_000);
+    const errors = attachErrors(page);
+    await stubSerialNone(page);
+    await setupSession(page);
+    const dialog = await openPlotter(page);
+    await pickVirtualPlotter(dialog);
+
+    // Machine & debug → command type → DM-PL. The notice is the honesty rule made visible.
+    await dialog.locator('#plotter-tab-machine').click();
+    const dialect = dialog.locator('div[aria-label="Cutter dialect"]');
+    await expect(dialect.locator('button')).toHaveCount(4);
+    await expect(dialog.locator('[data-testid="plotter-dmpl-notice"]')).toHaveCount(0);
+    await dialect.locator('button[data-value="dmpl"]').click();
+    await expect(dialect.locator('button[data-value="dmpl"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(dialog.locator('[data-testid="plotter-dmpl-notice"]')).toContainText('has not run on a real board yet');
+    await shot(page, dialog, 'machine-dmpl');
+
+    // Connect (the nudge goes out in DM/PL), then the job — the virtual plotter reads it with the same lexer.
+    await dialog.locator('#plotter-tab-home').click();
+    await bar(dialog).locator('[data-testid="plotter-connect"]').click();
+    await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'verified', { timeout: 10_000 });
+    await dialog.locator('[data-testid="plotter-start-cut"]').click();
+    await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', /sending|sent|busy/, { timeout: 10_000 });
+    await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', 'done', { timeout: 60_000 });
+    await expect(jobCard(dialog)).toContainText('Cut complete');
+    await shot(page, dialog, 'home-dmpl-done');
+    expectNoPlotterErrors(errors);
+  });
 });

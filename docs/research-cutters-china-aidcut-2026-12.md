@@ -94,9 +94,9 @@ never replies but takes `VS` 20–400 mm/s and `FS` ≤ 500 g.
 | Liyu native CDC, Vicsign / Creation FTDI, Jinka / Redsail / Refine CH340 | adapter table (`plotterIdentify.ts`) and the port picker name the chip |
 | `0483:5750` printer-class boards (Jinka XL Pro/PRO, SkyCut, Secabo, Vevor, MakerCraft, SAGA, US Cutter) | no COM port at all — the *no port* hint and the profiles say to switch USB mode to Virtual COM |
 | Vicsign origin lower-right | documented in the profile; a real right-hand origin (mirror X) is backlog |
-| DM-PL is the only language on Refine RH360 / Vevor KH-870 and "more reliable" on some Creation / Liyu boards | **DM-PL output is backlog** — the primer below is what it would be built from |
+| DM-PL is the only language on Refine RH360 / Vevor KH-870 and "more reliable" on some Creation / Liyu boards | **DM-PL shipped in 0.21.0** as a fourth command type (`src/lib/dmpl.ts`), built from the primer below and labelled unverified on hardware |
 
-### DM-PL primer (for the backlog item)
+### DM-PL primer (what the 0.21.0 DM-PL output is built from)
 
 Classic DM/PL (Houston Instruments) is *not* HP-GL compatible (Wikipedia).
 Working byte patterns: init `;:H A EC1` (EAGLE driver) or `;:HAEC1`

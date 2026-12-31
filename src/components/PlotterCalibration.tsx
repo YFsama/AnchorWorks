@@ -2,7 +2,7 @@ import { useEffect, useMemo, useReducer, useState } from 'react';
 import { Copy, Crosshair, FlaskConical, Move, Play, Ruler, Scissors, Slice, SquareDashed } from 'lucide-react';
 import { useT } from '../lib/i18n';
 import { toast } from '../lib/toast';
-import type { PlotterOptions } from '../lib/plotter';
+import { HPGL_DIALECT_LABEL, type PlotterOptions } from '../lib/plotter';
 import { paperHeightToMm } from '../lib/cutPreview';
 import type { PlotterSimulator } from '../lib/plotterSimulator';
 import {
@@ -429,12 +429,14 @@ export function PlotterCalibration({
 
   /* ---- readouts ---- */
   const baseReadout = [
-    gcode ? t('G-code') : t(opts.dialect === 'bare' ? 'Bare HP-GL' : opts.dialect === 'roland-camm' ? 'Roland dialect' : 'Graphtec dialect'),
+    gcode ? t('G-code') : t(HPGL_DIALECT_LABEL[opts.dialect] ?? 'Graphtec dialect'),
     opts.unit === 'mm' ? 'mm' : t('inches'),
     t(opts.originBottomLeft ? 'Bottom-left origin' : 'Top-left origin'),
     gcode
       ? `G1 F${opts.feedRate} · G0 F${opts.travelRate} · Z ${opts.penDownZ} / ${opts.penUpZ}`
-      : `FS ${Math.round(opts.graphtecForce)} · VS ${Math.round(opts.graphtecSpeed)}${opts.dialect === 'bare' ? ` (${t('not sent in the bare dialect')})` : ''}`,
+      : opts.dialect === 'dmpl'
+        ? t('force and speed on the panel')
+        : `FS ${Math.round(opts.graphtecForce)} · VS ${Math.round(opts.graphtecSpeed)}${opts.dialect === 'bare' ? ` (${t('not sent in the bare dialect')})` : ''}`,
     t(opts.mirror ? 'Mirror' : 'No mirror'),
   ].join(' · ');
   const size = (p: CalibrationPattern) => `${t('Needs')} ${Math.ceil(p.extent.x1 - p.extent.x0)} × ${Math.ceil(p.extent.y1 - p.extent.y0)} mm`;

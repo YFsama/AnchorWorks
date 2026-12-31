@@ -130,6 +130,21 @@ project adheres to [Semantic Versioning](https://semver.org/).
   ignored by some, `!PG` feeds the sheet out. `SP1` is "select pen 1" (it
   read "pen stowed"), a bare `PA;` / `PR;` is the plotting mode (it read
   "raise the pen").
+- **DM-PL, a fourth machine command type** — DM/PL, the other language
+  Chinese boards speak and the only one on the Refine RH360 and the Vevor
+  KH-870: a `;:H A L0 ECN` header, one `U x,y` / `D x,y` per point in 0.025 mm
+  steps, back to the origin, `@`. The header's `H` makes the blade's position
+  the origin (left out for page placement and for the calibration patterns,
+  which exist to check an origin the operator set); no force or speed is
+  sent (no Chinese DM/PL board is documented to take `BP` / `V`);
+  coordinates are never negative. One lexer reads DM/PL back for everything
+  that reads machine code — the annotated view, the replay, lint and stats,
+  the dry run, the virtual plotter — and the snippets follow the command
+  type: nudge, jog (`;:I` … `;:A`), move-to, set origin (`;:H`), abort, the
+  corner tour, the console's quick commands (*Origin here*, *Pen up*, *End
+  plot*) and a "DM/PL boards" profile. **Built from InkCut's driver, the
+  EAGLE HIDMP definition and board captures (FlatCraft's research) — not run
+  on a real board yet**; the dialog says so under the picker.
 
 ### Changed
 - The dialog is 880 px wide; the status-bar chip follows the same three-state

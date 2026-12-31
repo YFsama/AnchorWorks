@@ -9,7 +9,7 @@ describe('MACHINE_PROFILES', () => {
       expect(ids.has(p.id)).toBe(false);
       ids.add(p.id);
       // dialect is optional — absent means a grbl (G-code) machine.
-      expect(p.dialect === undefined || ['bare', 'roland-camm', 'graphtec-fc'].includes(p.dialect)).toBe(true);
+      expect(p.dialect === undefined || ['bare', 'roland-camm', 'graphtec-fc', 'dmpl'].includes(p.dialect)).toBe(true);
       expect(p.baud).toBeGreaterThanOrEqual(1200);
       expect(p.baud).toBeLessThanOrEqual(250000);
       expect(['none', 'hardware', 'software']).toContain(p.flowControl);
