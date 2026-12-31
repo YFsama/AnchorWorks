@@ -126,6 +126,19 @@ test.describe('the cutter main line (virtual plotter)', () => {
     await expect(dialog.locator('[data-testid="plotter-placement-hint"]')).toContainText('press Origin / Set on the machine’s panel');
     await expect(dialog.locator('[data-testid="plotter-placement-note"]')).toContainText('bottom-left corner starts here');
     await expect(dialog.locator('[data-testid="plotter-home-placement-job"]')).toHaveAttribute('aria-checked', 'true');
+    // The instruction under the picture is wholly on screen and clear of the buttons below it, at the suite's window and at the minimum one. (It used to overflow the picture box and slide under the buttons — the one sentence that says what to do was covered.)
+    const hintIsClear = () => dialog.evaluate((d) => {
+      const hint = d.querySelector('[data-testid="plotter-placement-hint"]')!.getBoundingClientRect();
+      const scroller = d.querySelector('[data-testid="plotter-start-cut"]')!.closest('.shrink-0')!.previousElementSibling!.getBoundingClientRect();
+      const buttons = d.querySelector('[data-testid="plotter-home-test-cut"]')!.parentElement!.getBoundingClientRect();
+      return hint.height > 0 && hint.top >= scroller.top && hint.bottom <= scroller.bottom && hint.bottom <= buttons.top;
+    });
+    expect(await hintIsClear(), 'hint clear at 1280×720').toBe(true);
+    await page.setViewportSize({ width: 960, height: 600 });
+    await page.waitForTimeout(250);
+    expect(await hintIsClear(), 'hint clear at 960×600').toBe(true);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.waitForTimeout(250);
     // Start is the primary action; the everyday settings are on the same screen.
     await expect(dialog.locator('[data-testid="plotter-start-cut"]')).toBeEnabled();
     for (const id of ['plotter-home-material', 'plotter-home-speed', 'plotter-home-force', 'plotter-home-copies', 'plotter-home-material-width', 'plotter-home-material-length', 'plotter-home-mirror', 'plotter-home-show-on-canvas']) {

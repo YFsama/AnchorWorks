@@ -1,7 +1,9 @@
 /**
  * The placement picture — what the machine will do, drawn the way the
  * operator stands in front of it: the material, the start point (⊕) in its
- * corner, and the job as the blade will travel it, Y up, copies in a row.
+ * corner, and the job as the blade will travel it — up the sheet for a
+ * bottom-left origin, down for a top-left one — copies in a row. Labels and
+ * markers keep one on-screen size whatever the zoom.
  *
  * The dialog's classic CutPreview shows the DESIGN (document space, the
  * cut lines over the artwork). This one shows the MACHINE's view, so the two
@@ -12,7 +14,7 @@
  * use, so the picture cannot drift from what is sent.
  */
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '../lib/i18n';
 import { previewGeometry } from '../lib/cutPreview';
 import type { CutPath } from '../store/editor';
@@ -34,10 +36,10 @@ export interface PlotterPlacementProps {
   className?: string;
 }
 
-/** How far the drawn material may exceed the job before it is cut off with
- *  a "there is more" edge: a 50 mm sticker on a 10 m roll must still be
- *  visible. Fractions of the job's size. */
-const MATERIAL_OVERHANG = 0.8;
+/** How far the drawn material reaches past the job's far edge before it is
+ *  cut off with a "there is more" edge: a 50 mm sticker on a 10 m roll must
+ *  still be visible, and so must the sheet a page-placed job sits on. */
+const SHEET_PAST_JOB = { fraction: 0.35, mm: 16 };
 
 export function PlotterPlacement({
   paths, originBottomLeft, mirror, materialLengthMm, materialWidthMm, placement, copies, copyGapMm, className,
@@ -46,6 +48,22 @@ export function PlotterPlacement({
   const geo = useMemo(() => previewGeometry({
     paths, originBottomLeft, paperHeightMm: materialLengthMm, mirror, placement, materialWidthMm, copies, copyGapMm,
   }), [paths, originBottomLeft, materialLengthMm, mirror, placement, materialWidthMm, copies, copyGapMm]);
+  // The SVG's own box, so that labels and markers keep one on-screen size
+  // whatever the zoom: a 20 mm sticker and a 2 m banner read the same.
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    const el = svgRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return; // jsdom has none
+    const measure = () => {
+      const w = el.clientWidth, h = el.clientHeight;
+      setBox(prev => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const mb = geo.machineBboxMm;
   if (!mb || paths.length === 0) return null;
@@ -59,23 +77,44 @@ export function PlotterPlacement({
   const rowW = mb.x1 + (n - 1) * pitch - mb.x0;
   const outsideCount = geo.outside.reduce((acc, flag) => acc + (flag ? 1 : 0), 0);
 
-  // The material as drawn: the real thing up to a comfortable overhang,
-  // then a cut-off edge that says "it goes on".
+  // The material as drawn: the real thing up to a comfortable overhang past
+  // the job's far edge (a page-placed job sits some way into the sheet),
+  // then a cut-off edge that says "it goes on". Its width fills the picture
+  // unless a known material is narrower than that.
   const matW = materialWidthMm !== null && materialWidthMm > 0 ? materialWidthMm : null;
   const matH = materialLengthMm > 0 ? materialLengthMm : jobH;
-  const shownW = (matW !== null ? Math.min(matW, rowW * (1 + MATERIAL_OVERHANG) + 20) : rowW * 1.25 + 20);
-  const shownH = Math.min(matH, Math.max(jobH * (1 + MATERIAL_OVERHANG) + 20, 40));
-  const cutW = matW !== null && matW > shownW + 0.5;
+  const shownH = Math.min(matH, Math.max(mb.y1 * (1 + SHEET_PAST_JOB.fraction) + SHEET_PAST_JOB.mm, 36));
   const cutH = matH > shownH + 0.5;
 
-  // Screen space: machine (0,0) is the origin; SVG y = −machine y, so the
-  // job always sits at screen y ∈ [−jobH, 0]. The material extends up the
-  // screen for a bottom-left origin (+Y is up) and down for a top-left one.
-  const margin = 16;
-  const up = originBottomLeft ? Math.max(shownH, jobH) : jobH;
-  const down = originBottomLeft ? 0 : Math.max(shownH, jobH);
-  const vb = `${-margin} ${-up - margin} ${Math.max(shownW, rowW) + margin * 2} ${up + down + margin * 2}`;
-  const sy = (machineY: number): number => -machineY;
+  // Screen space: machine (0,0) is the origin. A bottom-left origin has the
+  // material run UP the screen (+Y is up) with the job above it; a top-left
+  // one has it run DOWN the screen with the job below — the sheet as the
+  // operator faces the machine. The sheet is shown at least as far as the
+  // job's far edge (machine Y = mb.y1), whatever its distance from the origin.
+  const dirY = originBottomLeft ? -1 : 1;
+  const sy = (machineY: number): number => dirY * machineY;
+  const span = Math.max(shownH, mb.y1);
+
+  // The viewBox takes the box's aspect ratio, so the sheet fills the picture
+  // instead of a small drawing in the middle of it; the margin is a fixed
+  // number of pixels, where the labels live. Two passes: the margin in
+  // millimetres depends on the scale, which depends on the margin.
+  const aspect = box.w > 0 && box.h > 0 ? box.w / box.h : 2.2;
+  const fit = (marginMm: number) => {
+    const h = span + marginMm * 2;
+    const w = Math.max(rowW + marginMm * 2, h * aspect);
+    const scale = box.w > 0 && box.h > 0 ? Math.min(box.w / w, box.h / h) : 180 / h;
+    return { h, w, scale };
+  };
+  const first = fit(12);
+  const { h: vbH, w: vbW, scale } = fit(Math.max(12, 20 / first.scale));
+  const margin = (vbH - span) / 2;
+  const px = (n: number): number => n / scale; // viewBox units that draw as n px
+  const vb = `${-margin} ${dirY < 0 ? -span - margin : -margin} ${vbW} ${vbH}`;
+
+  const shownW = matW !== null ? Math.min(matW, vbW - margin * 2) : vbW - margin * 2;
+  const cutW = matW !== null && matW > shownW + 0.5;
+
   const bladePaths = geo.ghostPaths ?? paths;
   const pts = (p: CutPath, dx = 0): string => p.points
     .map(([x, y]) => `${(geo.toMachineX(x) + dx).toFixed(2)},${sy(geo.toMachineY(y)).toFixed(2)}`)
@@ -86,14 +125,18 @@ export function PlotterPlacement({
     : (originBottomLeft
         ? t('The page’s bottom-left corner is here — the design cuts where it sits on the page')
         : t('The page’s top-left corner is here — the design cuts where it sits on the page'));
-  const sizeY = sy(mb.y1) - 9;
+  // Job size, outside the job, kept clear of the Y label when the job is narrow.
   const sizeLabel = `${Math.round(jobW)} × ${Math.round(jobH)} mm${n > 1 ? ` · ${n} ×` : ''}`;
+  const labelX = Math.max(mb.x0 + jobW / 2, (6 + sizeLabel.length * 3.1) / scale);
+  // Above the job's far edge for a bottom-left origin, below it for a top-left one — away from the start point either way.
+  const sizeY = originBottomLeft ? sy(mb.y1) - px(9) : sy(mb.y1) + px(15);
 
   return (
-    <div className={className}>
+    <div className={`flex min-h-0 flex-col ${className ?? ''}`}>
       <svg
+        ref={svgRef}
         viewBox={vb}
-        className="w-full h-full block"
+        className="block min-h-0 w-full flex-1"
         preserveAspectRatio="xMidYMid meet"
         role="img"
         aria-label={t('Placement preview: the start point and the job on the material')}
@@ -102,7 +145,7 @@ export function PlotterPlacement({
         data-placement-mode={placement}
         data-placement-outside={outsideCount || undefined}
       >
-        {/* Material: a light sheet from the origin along +X / +Y. */}
+        {/* Material: a light sheet from the origin along +X and into the feed direction. */}
         <rect
           x={0}
           y={originBottomLeft ? -shownH : 0}
@@ -118,10 +161,10 @@ export function PlotterPlacement({
         />
         {/* Cut-off edges: the material goes on beyond the picture. */}
         {cutW && (
-          <text x={shownW} y={originBottomLeft ? -shownH / 2 : shownH / 2} fontSize={11} fill="var(--muted)" textAnchor="middle" dominantBaseline="middle">⋯</text>
+          <text x={shownW} y={sy(shownH / 2)} fontSize={px(12)} fill="var(--muted)" textAnchor="middle" dominantBaseline="middle">⋯</text>
         )}
         {cutH && (
-          <text x={shownW / 2} y={originBottomLeft ? -shownH : shownH} fontSize={11} fill="var(--muted)" textAnchor="middle" dominantBaseline="middle">⋯</text>
+          <text x={shownW / 2} y={sy(shownH)} fontSize={px(12)} fill="var(--muted)" textAnchor="middle" dominantBaseline="middle">⋯</text>
         )}
         {/* Copies 2..N: faint outlines to the right, same pitch as the output. */}
         {n > 1 && bladePaths.map(p => (
@@ -153,30 +196,32 @@ export function PlotterPlacement({
             vectorEffect="non-scaling-stroke"
           />
         ))}
-        {/* Axes from the start point: +X right, +Y along the material. */}
+        {/* Axes from the start point: +X right, +Y into the material. They
+            run along the job's own edges on purpose — that corner IS the
+            origin — and every length here is a fixed number of pixels. */}
         <g stroke="var(--accent2)" strokeWidth={1.4} vectorEffect="non-scaling-stroke" fill="var(--accent2)">
-          <line x1={12} y1={0} x2={32} y2={0} />
-          <polygon points="32,0 25,-4 25,4" stroke="none" />
-          <line x1={0} y1={originBottomLeft ? -12 : 12} x2={0} y2={originBottomLeft ? -32 : 32} />
-          <polygon points={originBottomLeft ? '0,-32 -4,-25 4,-25' : '0,32 -4,25 4,25'} stroke="none" />
+          <line x1={px(12)} y1={0} x2={px(32)} y2={0} />
+          <polygon points={`${px(32)},0 ${px(25)},${px(-4)} ${px(25)},${px(4)}`} stroke="none" />
+          <line x1={0} y1={dirY * px(12)} x2={0} y2={dirY * px(32)} />
+          <polygon points={`0,${dirY * px(32)} ${px(-4)},${dirY * px(25)} ${px(4)},${dirY * px(25)}`} stroke="none" />
         </g>
-        <text x={38} y={4} fontSize={10} fill="var(--accent2)">X</text>
-        <text x={-4} y={originBottomLeft ? -38 : 44} fontSize={10} fill="var(--accent2)" textAnchor="end">Y</text>
+        <text x={px(38)} y={px(4)} fontSize={px(10)} fill="var(--accent2)">X</text>
+        <text x={px(-4)} y={originBottomLeft ? -px(36) : px(44)} fontSize={px(10)} fill="var(--accent2)" textAnchor="end">Y</text>
         {/* Start point ⊕: the machine origin. */}
-        <circle cx={0} cy={0} r={6} fill="var(--panel)" stroke="var(--accent2)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
-        <line x1={-9} y1={0} x2={9} y2={0} stroke="var(--accent2)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
-        <line x1={0} y1={-9} x2={0} y2={9} stroke="var(--accent2)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <circle cx={0} cy={0} r={px(6)} fill="var(--panel)" stroke="var(--accent2)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <line x1={px(-9)} y1={0} x2={px(9)} y2={0} stroke="var(--accent2)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
+        <line x1={0} y1={px(-9)} x2={0} y2={px(9)} stroke="var(--accent2)" strokeWidth={2} vectorEffect="non-scaling-stroke" />
         {/* Job size; page placement adds the offset from the start point. */}
-        <text x={mb.x0 + jobW / 2} y={sizeY} fontSize={10} fill="var(--ink)" textAnchor="middle" data-testid="plotter-placement-size">
+        <text x={labelX} y={sizeY} fontSize={px(10)} fill="var(--ink)" textAnchor="middle" data-testid="plotter-placement-size">
           {sizeLabel}
         </text>
         {placement === 'page' && (mb.x0 > 0.5 || mb.y0 > 0.5) && (
-          <text x={mb.x0 + jobW / 2} y={sizeY - 12} fontSize={9} fill="var(--muted)" textAnchor="middle">
+          <text x={labelX} y={sizeY + dirY * px(12)} fontSize={px(9)} fill="var(--muted)" textAnchor="middle">
             {t('From origin')}: X {Math.round(mb.x0)} · Y {Math.round(mb.y0)} mm
           </text>
         )}
       </svg>
-      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted" data-testid="plotter-placement-note">
+      <div className="mt-1 flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted" data-testid="plotter-placement-note">
         <span className="flex items-center gap-1 text-ink">
           <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border-2 border-[var(--accent2)] text-[9px] leading-none text-[var(--accent2)]" aria-hidden="true">+</span>
           {t('Start point')}

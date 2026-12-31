@@ -78,8 +78,11 @@ export function PlotterHomePane({
         <section aria-label={t('Placement')} className="min-w-0">
           <div className="field-label mb-1">{t('Where it will cut')}</div>
           {/* Shorter picture on a narrow window (one column there): the
-              settings should still start on the first screen at 960×600. */}
-          <div className="h-[170px] min-[1000px]:h-[230px] rounded border border-border bg-panel px-2 pt-2 pb-1 flex flex-col">
+              settings should still start on the first screen at 960×600. The
+              box holds the picture AND the two lines under it — the note and
+              what to do on the panel — so they can never slide under the
+              buttons below. */}
+          <div className="h-[170px] min-[1000px]:h-[290px] rounded border border-border bg-panel px-2 pt-2 pb-1 flex flex-col">
             {hasPaths ? (
               <PlotterPlacement
                 className="min-h-0 flex-1"

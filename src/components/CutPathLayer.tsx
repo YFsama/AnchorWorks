@@ -554,7 +554,7 @@ function drawPreview(
     ctx,
     g.placement === 'job' ? t('Start point — put the blade here') : t('Origin (0, 0)'),
     originX + radius + 8 + (dirY === 1 ? reach + 12 : 0),
-    originY - dirY * 16,
+    originY - dirY * 22,
     s,
     info,
   );
