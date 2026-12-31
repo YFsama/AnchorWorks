@@ -413,7 +413,10 @@ test.describe('plotter dialog workflow', () => {
     // The card sits between the connection card and the diagnostics card.
     const order = await dialog.locator('[data-plotter-pane="machine"]').evaluate((pane) => Array.from(pane.querySelectorAll('[data-plotter-card]')).map((el) => el.getAttribute('data-plotter-card')));
     expect(order).toEqual(['connect', 'jog', 'diagnostics']);
-    // Jogging from the pad sends machine text over the (fake) port.
+    // Jogging from the pad sends machine text over the (fake) port. The
+    // connect's own probe (OH;) can still be on the wire when the card
+    // appears: wait for it, so the jog is the first thing after the mark.
+    await expect.poll(async () => (await stub(page)).written.includes('OH;'), { timeout: 8_000 }).toBe(true);
     const before = (await stub(page)).written.length;
     await jog.getByRole('button', { name: 'Move up', exact: true }).click();
     await expect.poll(async () => ((await stub(page)).written.length - before), { timeout: 5_000 }).toBeGreaterThan(0);
