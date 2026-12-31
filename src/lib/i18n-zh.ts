@@ -1193,7 +1193,7 @@ export const zhDict: Record<string, string> = {
   "Direct USB sending unavailable": "无法直接通过 USB 发送",
   "Pick the plotter’s port first.": "请先选择刻字机所在的串口。",
   "Multiple serial ports detected": "检测到多个串口",
-  "Nothing was sent. Connect the plotter with a USB cable, power it on, then rescan and try again.": "未发送任何内容。请用 USB 线连接刻字机并开机，然后重新扫描后再试。",
+  "Nothing was sent. Connect the cutter with a USB cable, power it on, then rescan and try again. A cutter whose USB is in “printer” mode shows up as a printer instead of a port — switch its USB mode to serial (virtual COM) on the panel.": "没有发送任何内容。请用 USB 线连接刻字机并开机，然后重新扫描后再试。如果刻字机的 USB 处于“打印机”模式，系统里出现的会是一台打印机而不是串口——请在机器面板上把 USB 模式切换为串口（虚拟 COM）。",
   "Nothing was sent. Pick the cutter’s serial port here, or use Save File instead.": "未发送任何内容。请在这里选择刻字机的串口，或改用“保存文件”。",
   "Port selection cancelled": "已取消选择串口",
   "Plug in the cutter (USB), then Connect.": "插上刻字机（USB），然后点“连接刻字机”。",
@@ -4384,6 +4384,12 @@ export const zhDict: Record<string, string> = {
   "try another — the head should nudge each time": "换一个试试——每次刀头都应该动一下",
   "Baud rates to try": "可尝试的波特率",
   "Powered on, the ONLINE light on, the cutter set to HP-GL / plotter mode on its panel.": "机器已开机、联机灯亮，面板已设为 HP-GL 模式。",
+  // ---- USB adapters: the port that is not there, the driver that refuses it ----
+  "A cutter whose USB is in “printer” mode shows up as a printer instead — switch its USB mode to serial (virtual COM) on the panel.": "如果刻字机的 USB 处于“打印机”模式，系统里出现的会是一台打印机而不是串口——请在机器面板上把 USB 模式切换为串口（虚拟 COM）。",
+  "The port’s driver refused to open it — the usual sign of a counterfeit or outdated USB-serial driver (PL2303, CH340). Reinstall the chip maker’s driver, or try another cable.": "串口驱动拒绝打开这个端口——通常是山寨或过旧的 USB 转串口驱动（PL2303、CH340）。请重装芯片厂商的驱动，或换一根线试试。",
+  "Counterfeit PL2303 and old CH340 cables do this — the quickest test is a different cable.": "山寨 PL2303 和老款 CH340 线常出这种问题——最快的办法是换一根线试试。",
+  "An HL-340 cable is a CH340 clone — WCH’s CH341SER driver is the one to install.": "HL-340 线是 CH340 的兼容芯片——安装 WCH 的 CH341SER 驱动即可。",
+  "Windows showing “PL2303HXA PHASED OUT” means a counterfeit chip: roll back to an older Prolific driver in Device Manager, or use a CH340 cable.": "Windows 显示“PL2303HXA PHASED OUT”说明是山寨芯片：请在设备管理器里回退到旧版 Prolific 驱动，或改用 CH340 线。",
   // ---- the status-bar chip and the console's connect log ----
   "All data sent. This machine does not report progress — the cut is done when the head stops.": "数据已全部发送。这台机器不回报进度——刀头停下即为刻完。",
   "All data sent — this machine does not report progress. It is done when the head stops.": "数据已全部发送——这台机器不回报进度。刀头停下即为刻完。",

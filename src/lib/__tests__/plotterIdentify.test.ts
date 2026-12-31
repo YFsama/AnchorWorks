@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { autoDetectCutter, chipForVidPid, chipForPort, identifyMachine, suggestProfileFromModel, rankCutterPorts } from '../plotterIdentify';
+import { zhDict } from '../i18n-zh';
 import type { NativeSerialPort } from '../plotter';
 import type { LinkStatus } from '../plotterLink';
 
@@ -35,6 +36,37 @@ describe('chipForVidPid', () => {
   it('works through chipForPort', () => {
     expect(chipForPort(port('COM3', 0x1a86, 0x7523))!.chip).toContain('CH340');
     expect(chipForPort(port('COM3'))).toBeNull();
+  });
+
+  it('knows the whole WCH serial family and the HL-340 clone cable as cutter adapters', () => {
+    for (const pid of [0x7523, 0x7522, 0x7584, 0x5523, 0x55d4, 0x55d3, 0x55d5]) {
+      expect(chipForVidPid(0x1a86, pid)?.likelihood, `pid 0x${pid.toString(16)}`).toBe('high');
+      expect(chipForVidPid(0x1a86, pid)?.probeBaud).toBe(9600);
+    }
+    expect(chipForVidPid(0x1a86, 0x5523)!.chip).toBe('CH341');
+    const hl = chipForVidPid(0x4348, 0x5523)!;
+    expect(hl.chip).toContain('HL-340');
+    expect(hl.likelihood).toBe('high');
+    expect(hl.probeBaud).toBe(9600);
+  });
+
+  it('names the newer Prolific parts and keeps grbl boards at 115200', () => {
+    expect(chipForVidPid(0x067b, 0x23a3)!.chip).toContain('PL2303');
+    expect(chipForVidPid(0x10c4, 0x8a8a)!.chip).toBe('CP2102N');
+    expect(chipForVidPid(0x2341, 0x0043)!.chip).toContain('Arduino');
+    expect(chipForVidPid(0x2341, 0x0043)!.probeBaud).toBe(115200);
+    expect(chipForVidPid(0x303a, 0x1001)!.maker).toBe('Espressif');
+    expect(chipForVidPid(0x303a, 0x1001)!.probeBaud).toBe(115200);
+  });
+
+  it('only the adapters with a known driver trouble carry a note, and every note reads in Chinese', () => {
+    expect(chipForVidPid(0x1a86, 0x7523)!.driverNote).toBeUndefined();
+    const noted = [[0x4348, 0x5523], [0x067b, 0x2303]].map(([vid, pid]) => chipForVidPid(vid, pid)!.driverNote!);
+    expect(noted[0]).toContain('HL-340');
+    expect(noted[1]).toContain('PHASED OUT');
+    // The unknown-PID maker guess must not inherit a note from a sibling part.
+    expect(chipForVidPid(0x067b, 0xffff)!.driverNote).toBeUndefined();
+    expect(noted.filter(note => !(note in zhDict))).toEqual([]);
   });
 });
 

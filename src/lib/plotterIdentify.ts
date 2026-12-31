@@ -7,9 +7,10 @@
  *  1. USB bridge chips. The USB-serial adapter a cutter uses is a strong
  *     fingerprint: Chinese Roland-compatible clones (Liyu / Rabbit /
  *     Teneth / Redsail / Creation …) virtually always sit behind a WCH
- *     CH340/CH341, older brand machines behind FTDI or Prolific, grbl
- *     pen plotters behind CP2102 or an STM32 CDC port. Knowing the chip
- *     also means knowing what to try first (clones: 9600, grbl: 115200).
+ *     CH340/CH341 family part or its HL-340 clone, older brand machines
+ *     behind FTDI or Prolific, grbl pen plotters behind CP2102 or an STM32
+ *     CDC port. Knowing the chip also means knowing what to try first
+ *     (clones: 9600, grbl: 115200) — and which driver trouble to expect.
  *
  *  2. The machine's own answer. HP-GL has a standard identification
  *     query — `OI;` (Output Identification) — that makes cutters reply
@@ -30,6 +31,9 @@ export interface ChipInfo {
   likelihood: 'high' | 'medium' | 'unknown';
   /** Suggested first baud for probing. */
   probeBaud: number;
+  /** A driver trouble this chip is known for (English source string — the
+   *  UI wraps it in t()). Undefined when the chip has none worth a word. */
+  driverNote?: string;
 }
 
 interface ChipEntry extends ChipInfo {
@@ -38,19 +42,40 @@ interface ChipEntry extends ChipInfo {
 }
 
 const CHIP_DB: ChipEntry[] = [
-  // WCH — the defacto standard inside Chinese cutter clones.
+  // WCH — the defacto standard inside Chinese cutter clones. Every serial-mode
+  // PID the family enumerates with; all of them are the same cable to us.
   { vid: 0x1a86, pid: 0x7523, chip: 'CH340/CH341', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
+  { vid: 0x1a86, pid: 0x7522, chip: 'CH340', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
+  { vid: 0x1a86, pid: 0x7584, chip: 'CH340S', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
+  { vid: 0x1a86, pid: 0x5523, chip: 'CH341', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
   { vid: 0x1a86, pid: 0x55d4, chip: 'CH9102', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
-  { vid: 0x1a86, pid: 0x5523, chip: 'CH549 USB', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
+  { vid: 0x1a86, pid: 0x55d3, chip: 'CH343', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
+  { vid: 0x1a86, pid: 0x55d5, chip: 'CH9103/CH9104', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
+  // HL-340 — the cheap CH340 clone cable many cutters ship with, under
+  // WinChipHead's own vendor id (WCH's driver covers it like a CH340).
+  { vid: 0x4348, pid: 0x5523, chip: 'HL-340 (CH340 clone)', maker: 'WinChipHead', likelihood: 'high', probeBaud: 9600, driverNote: 'An HL-340 cable is a CH340 clone — WCH’s CH341SER driver is the one to install.' },
   // FTDI — brand-name cutters and good-quality adapters.
   { vid: 0x0403, pid: 0x6001, chip: 'FT232R', maker: 'FTDI', likelihood: 'medium', probeBaud: 9600 },
+  { vid: 0x0403, pid: 0x6006, chip: 'FT232R', maker: 'FTDI', likelihood: 'medium', probeBaud: 9600 },
   { vid: 0x0403, pid: 0x6015, chip: 'FT231X', maker: 'FTDI', likelihood: 'medium', probeBaud: 9600 },
-  // Prolific — older Roland/Graphtec serial cables.
-  { vid: 0x067b, pid: 0x2303, chip: 'PL2303', maker: 'Prolific', likelihood: 'medium', probeBaud: 9600 },
+  { vid: 0x0403, pid: 0x6014, chip: 'FT232H', maker: 'FTDI', likelihood: 'medium', probeBaud: 9600 },
+  // Prolific — older Roland/Graphtec serial cables and cheap aftermarket ones.
+  // The old HX part is widely counterfeited and current Windows drivers refuse it.
+  { vid: 0x067b, pid: 0x2303, chip: 'PL2303', maker: 'Prolific', likelihood: 'medium', probeBaud: 9600, driverNote: 'Windows showing “PL2303HXA PHASED OUT” means a counterfeit chip: roll back to an older Prolific driver in Device Manager, or use a CH340 cable.' },
+  { vid: 0x067b, pid: 0x23a3, chip: 'PL2303GC/MX/GT', maker: 'Prolific', likelihood: 'medium', probeBaud: 9600 },
+  { vid: 0x067b, pid: 0xaaa2, chip: 'PL2303 (IODATA)', maker: 'Prolific', likelihood: 'medium', probeBaud: 9600 },
+  { vid: 0x067b, pid: 0xaaa3, chip: 'PL2303X', maker: 'Prolific', likelihood: 'medium', probeBaud: 9600 },
   // SiLabs — grbl pen plotters, laser machines, some clone boards.
   { vid: 0x10c4, pid: 0xea60, chip: 'CP2102', maker: 'Silicon Labs', likelihood: 'medium', probeBaud: 115200 },
-  // STM32 native CDC — grbl HAL / Marlin boards.
+  { vid: 0x10c4, pid: 0x8a8a, chip: 'CP2102N', maker: 'Silicon Labs', likelihood: 'medium', probeBaud: 115200 },
+  // STM32 / ESP32 native CDC — grbl HAL / Marlin boards.
   { vid: 0x0483, pid: 0x5740, chip: 'STM32 CDC', maker: 'ST', likelihood: 'medium', probeBaud: 115200 },
+  { vid: 0x303a, chip: 'ESP32 CDC', maker: 'Espressif', likelihood: 'medium', probeBaud: 115200 },
+  // Arduino boards running grbl 0.9 / 1.1 (Uno, Mega, and their clones).
+  { vid: 0x2341, pid: 0x0043, chip: 'Arduino Uno', maker: 'Arduino', likelihood: 'medium', probeBaud: 115200 },
+  { vid: 0x2341, pid: 0x0001, chip: 'Arduino Mega 2560', maker: 'Arduino', likelihood: 'medium', probeBaud: 115200 },
+  { vid: 0x2341, pid: 0x8036, chip: 'Arduino Leonardo (32U4 CDC)', maker: 'Arduino', likelihood: 'medium', probeBaud: 115200 },
+  { vid: 0x2a03, pid: 0x0043, chip: 'Arduino Uno clone', maker: 'Arduino', likelihood: 'medium', probeBaud: 115200 },
 ];
 
 /** Identify the USB-serial bridge chip behind a port (best effort). */

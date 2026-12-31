@@ -17,13 +17,21 @@
 
 import { useState } from 'react';
 import { Plug, Unplug, Loader2, Move, Crosshair, Wrench, RefreshCw, Check, ChevronDown } from 'lucide-react';
-import { useT } from '../lib/i18n';
+import { t, useT } from '../lib/i18n';
 import { usePlotterConnect, confirmNudge, nudgeCutter } from '../lib/plotterConnectSession';
 import { CUTTER_BAUD_LADDER } from '../lib/plotterConnect';
 import { getSharedPlotterLink } from '../lib/plotterLink';
 import { WEB_PORT } from '../lib/plotterScan';
 import { chipForPort } from '../lib/plotterIdentify';
+import { openFailureHint } from '../lib/plotterGate';
 import type { NativeSerialPort } from '../lib/plotter';
+
+/** ` · CH340/CH341 ★cutter` for a port behind a known adapter, '' otherwise. */
+const chipTag = (p: NativeSerialPort): string => {
+  const chip = chipForPort(p);
+  if (!chip) return '';
+  return ` · ${chip.chip}${chip.likelihood === 'high' ? ` ★${t('cutter')}` : ''}`;
+};
 
 interface PlotterLinkStripProps {
   format: 'gcode' | 'hpgl';
@@ -64,10 +72,15 @@ export function PlotterLinkStrip({
   // The browser never names its port: say what it is instead of the placeholder.
   const portName = conn.port === WEB_PORT ? t('authorized serial port') : conn.port;
   const portLabel = simulated ? t('Virtual plotter (rehearsal mode)') : conn.port ? `${portName} @ ${conn.baud}` : `${conn.baud}`;
+  // Every port with the adapter behind it — the chip is how an operator tells
+  // the cutter's cable from the Arduino on the next socket.
   const portsLine = ports
-    .map(p => `${p.path}${chipForPort(p)?.likelihood === 'high' ? ` ★${t('cutter')}` : ''}`)
+    .map(p => `${p.path}${chipTag(p)}`)
     .join(' · ');
+  // Driver troubles worth a word, once each, for the adapters that are present.
+  const driverNotes = [...new Set(ports.map(p => chipForPort(p)?.driverNote).filter((n): n is string => !!n))];
   const rates = CUTTER_BAUD_LADDER.filter(b => b !== baud);
+  const openHint = conn.phase === 'error' ? openFailureHint(conn.detail) : null;
 
   const nudge = () => { void nudgeCutter(format, unit); };
 
@@ -229,7 +242,11 @@ export function PlotterLinkStrip({
             <span className={ports.length === 0 ? 'text-warning' : 'text-muted'}>
               {native
                 ? ports.length === 0
-                  ? t('No serial port found. Check the USB cable, try another socket, and install the adapter driver (CH340) if the port never appears.')
+                  ? <>
+                      {t('No serial port found. Check the USB cable, try another socket, and install the adapter driver (CH340) if the port never appears.')}
+                      {' '}
+                      {t('A cutter whose USB is in “printer” mode shows up as a printer instead — switch its USB mode to serial (virtual COM) on the panel.')}
+                    </>
                   : `${t('Ports found')}: ${portsLine}`
                 : t('The browser asks which port to use when you connect — pick the cutter’s.')}
             </span>
@@ -237,6 +254,11 @@ export function PlotterLinkStrip({
               <button type="button" className="btn py-0.5! px-1.5! text-[11px]! flex items-center gap-1" onClick={onRescan} disabled={portsLoading}>
                 <RefreshCw size={11} className={portsLoading ? 'animate-spin' : ''} aria-hidden="true" />{t('Rescan serial ports')}
               </button>
+            )}
+            {driverNotes.length > 0 && (
+              <span className="w-full text-muted">
+                {driverNotes.map(n => <span key={n} className="block">· {t(n)}</span>)}
+              </span>
             )}
           </li>
           <li className="flex flex-wrap items-center gap-2">
@@ -246,7 +268,7 @@ export function PlotterLinkStrip({
                 ? t(conn.detail) || t('Could not open the serial port')
                 : t('Opens fine')}
             </span>
-            {conn.phase === 'error' && <span className="text-muted">{t('Another program using the port (the cutter’s own software, a serial monitor) keeps it busy — close those first.')}</span>}
+            {openHint && <span className="text-muted">{t(openHint)}</span>}
           </li>
           <li className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-ink">3. {t('Baud rate')}</span>
