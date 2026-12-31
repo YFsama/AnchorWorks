@@ -185,6 +185,7 @@ export const MACHINE_PROFILES: MachineProfile[] = [
     quirks: [
       'This is the 文泰/Artcut ecosystem: Roland CAMM flavour at 9600 baud, HP-GL and DM-PL on most boards.',
       'Tiny receive buffers — keep flow control on "none (paced)" so the app throttles itself; raw dumping drops bytes mid-job.',
+      'A job that stops half-way or cuts garbage on a long run is a board losing bytes at wire rate: switch on "Slow, compatible sending" (machine bar › Troubleshoot).',
       'Vendor software (ArtCut, SignTools) sets RTS/CTS. That is fine on a cable that wires CTS; on a USB adapter that does not, hardware flow blocks all output — none (paced) works either way.',
       'Some of these boards ignore relative moves (PR) and reject negative coordinates: this app sends absolute PU/PA only, never negative.',
       'Most clones ignore OE/OH status queries; judge the connection by the nudge (the head moves) instead.',
@@ -210,6 +211,7 @@ export const MACHINE_PROFILES: MachineProfile[] = [
     quirks: [
       'JK boards (and the PixMax / GoldCut rebadges) speak HP-GL at 9600 8N1 — the panel default after RESET; RESET also restores that baud.',
       'Their CH340 link overflows the buffer on a long single line and the board crashes: one statement per line (this app writes one per line) and paced writes.',
+      'A job that stops half-way or cuts garbage is the board losing bytes at wire rate: switch on "Slow, compatible sending" (machine bar › Troubleshoot).',
       'Vendor jobs end with PU0,0;!PG; — jobs here return to the origin and eject the same way unless the sheet feed is switched off.',
       'Later boards (NXL/PE/XE/HE) auto-detect DM-PL and HP-GL. The XL Pro / PRO is a USB printer-class device with no COM port unless its USB mode is set to Virtual COM.',
       'Speed/force: the 2019 JK-1351 ignores VS/FS (panel only); a 2025 JK-720 took software speed. Leave speed and force blank unless you know yours listens.',

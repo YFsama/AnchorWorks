@@ -143,6 +143,18 @@ export function computeChunkDelayMs(baud: number, chunkBytes: number, flow: Flow
 
 export const LINK_CHUNK_BYTES = 256;
 
+/** Slow, compatible sending: the chunk size and the pause after each chunk.
+ *  64 B every 150 ms ≈ 430 B/s — a 10 KB job streams in about 25 s, and the
+ *  board's buffer never holds more than a few statements. */
+export const SLOW_CHUNK_BYTES = 64;
+export const SLOW_PAUSE_MS = 150;
+
+/** Chunk size and inter-chunk pause for a send, slow mode included. */
+export function chunkPlan(baud: number, flow: FlowControl, slow: boolean): { chunkBytes: number; delayMs: number } {
+  if (!slow) return { chunkBytes: LINK_CHUNK_BYTES, delayMs: computeChunkDelayMs(baud, LINK_CHUNK_BYTES, flow) };
+  return { chunkBytes: SLOW_CHUNK_BYTES, delayMs: Math.max(computeChunkDelayMs(baud, SLOW_CHUNK_BYTES, flow), SLOW_PAUSE_MS) };
+}
+
 /** Rough line throughput in bytes/s at a given baud (8N1). Used for the
  *  console's transfer-time estimate. */
 export function lineRateBytesPerSec(baud: number, flow: FlowControl): number {
@@ -357,6 +369,14 @@ export class PlotterLink {
   activeJobSignal: AbortController | null = null;
   /** True while the operator has paused the active job stream. */
   paused = false;
+  /** "Slow, compatible sending" — small chunks with a real pause after
+   *  each, far below the wire rate. Wire-rate pacing only keeps a USB
+   *  adapter from bursting; a board with no flow control and a receive
+   *  buffer smaller than the job stops reading the line while the blade is
+   *  busy, and then bytes are lost however gently they arrive. The only cure
+   *  is to send slower than the machine consumes (the Jinka JK link is the
+   *  documented case). Applies to every send from the moment it is set. */
+  slow = false;
   /** Resolvers for senders parked at the pause gate. */
   private pausedWaiters: Array<() => void> = [];
   /** Consecutive failed rx polls — a streak means the device is gone. */
@@ -563,18 +583,19 @@ export class PlotterLink {
     this.txBytes += total;
     this.emit({ type: 'tx', text: preview, bytes: total, ts: Date.now(), raw: payload });
     let sent = 0;
-    const delay = computeChunkDelayMs(this.baud, LINK_CHUNK_BYTES, this.flowControl);
+    // Read once: a toggle during a job applies from the next one, never mid-stream.
+      const { chunkBytes, delayMs: delay } = chunkPlan(this.baud, this.flowControl, this.slow);
     const t0 = Date.now();
     try {
-      for (let off = 0; off < total; off += LINK_CHUNK_BYTES) {
+      for (let off = 0; off < total; off += chunkBytes) {
         if (sendOpts.signal?.aborted) throw new AbortedError();
         await this.waitWhilePaused(sendOpts.signal, sendOpts.pauseImmune);
-        const chunk = payload.subarray(off, Math.min(off + LINK_CHUNK_BYTES, total));
-        await this.writeChunk(chunk, off + LINK_CHUNK_BYTES >= total);
+        const chunk = payload.subarray(off, Math.min(off + chunkBytes, total));
+        await this.writeChunk(chunk, off + chunkBytes >= total);
         sent += chunk.length;
         sendOpts.onProgress?.(sent, total);
         this.emit({ type: 'progress', sent, total, ...(jobId !== undefined ? { jobId } : {}), source });
-        if (delay > 0 && off + LINK_CHUNK_BYTES < total) await sleep(delay);
+        if (delay > 0 && off + chunkBytes < total) await sleep(delay);
       }
       const ms = Date.now() - t0;
       const origin = { ...(jobId !== undefined ? { jobId } : {}), source };

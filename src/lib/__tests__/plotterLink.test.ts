@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   PlotterLink,
   computeChunkDelayMs,
+  chunkPlan,
+  SLOW_CHUNK_BYTES,
+  SLOW_PAUSE_MS,
   lineRateBytesPerSec,
   toDisplayAscii,
   toHex,
@@ -133,6 +136,20 @@ describe('PlotterLink (web serial fake)', () => {
     expect(progress.map(e => e.sent)).toEqual([256, 512, 612]);
     expect(progress[0].total).toBe(612);
     expect(doneEvents[0].aborted).toBe(false);
+  });
+
+  it('slow, compatible sending: 64-byte chunks with a real pause — for boards that lose bytes at wire rate', async () => {
+    await link.open({ baud: 9600, flowControl: 'hardware' }); // wire pacing is 0 here, so the slow pause is the only one
+    link.slow = true;
+    const progress: number[] = [];
+    const off = link.subscribe(ev => { if (ev.type === 'progress') progress.push(ev.sent); });
+    await link.send('A'.repeat(SLOW_CHUNK_BYTES * 2 + 10));
+    off();
+    expect(progress).toEqual([64, 128, 138]);
+    // The plan, for the estimate and the diagnostics: normal = wire rate; slow = 64 B / 150 ms whatever the baud.
+    expect(chunkPlan(9600, 'none', false)).toEqual({ chunkBytes: LINK_CHUNK_BYTES, delayMs: 320 });
+    expect(chunkPlan(9600, 'none', true)).toEqual({ chunkBytes: SLOW_CHUNK_BYTES, delayMs: SLOW_PAUSE_MS });
+    expect(chunkPlan(115200, 'hardware', true)).toEqual({ chunkBytes: SLOW_CHUNK_BYTES, delayMs: SLOW_PAUSE_MS });
   });
 
   it('aborts cleanly before the first chunk when the signal pre-fires', async () => {

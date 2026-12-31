@@ -219,6 +219,9 @@ export interface PlotterPrefs {
   profileId: string;
   /** Reconnect to the last machine when the dialog opens (default true). */
   autoConnect?: boolean;
+  /** Slow, compatible sending: small chunks with a real pause, for boards
+   *  whose receive buffer overflows at wire rate (default false). */
+  slowLink?: boolean;
 }
 
 export function savePlotterPrefs(p: PlotterPrefs): void {
@@ -246,6 +249,7 @@ export function loadPlotterPrefs(): Partial<PlotterPrefs> {
     if (typeof p.profileId === 'string') out.profileId = p.profileId;
     if (typeof p.baudManual === 'boolean') out.baudManual = p.baudManual;
     if (typeof p.autoConnect === 'boolean') out.autoConnect = p.autoConnect;
+    if (typeof p.slowLink === 'boolean') out.slowLink = p.slowLink;
   } catch { /* corrupt blob — treat as absent */ }
   return out;
 }

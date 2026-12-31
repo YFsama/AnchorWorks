@@ -116,6 +116,12 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - *No serial ports detected* now also says that a cutter in **"printer" USB
   mode** appears as a printer, not a COM port (AIDCut-class machines expose
   exactly that switch).
+- **Slow, compatible sending** (machine bar › *Troubleshoot*, remembered):
+  64-byte chunks with a 150 ms pause after each — about 430 B/s whatever the
+  baud. Wire-rate pacing only keeps a USB adapter from bursting; a board with
+  no flow control and a receive buffer smaller than the job stops reading
+  the line while the blade is busy and loses bytes however gently they
+  arrive. The transfer estimate and the diagnostics report follow the switch.
 
 ### Changed
 - The dialog is 880 px wide; the status-bar chip follows the same three-state

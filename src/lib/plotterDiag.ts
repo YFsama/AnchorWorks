@@ -17,7 +17,7 @@
  *    9600 baud means ~25 s of streaming before the blade even moves.
  */
 
-import { lineRateBytesPerSec, type FlowControl } from './plotterLink';
+import { chunkPlan, lineRateBytesPerSec, type FlowControl } from './plotterLink';
 import type { PlotterLink } from './plotterLink';
 import { decodeReply, type OutputFormat } from './hpglDebug';
 
@@ -142,9 +142,14 @@ export async function probeBaud(link: ProbeLink, opts: ProbeBaudOptions = {}): P
  *  the paced sender targets ~80% of the line rate, which is already what
  *  lineRateBytesPerSec returns; hardware/software flow is shown with a
  *  conservative multiplier since driver buffers vary. */
-export function estimateTransferSeconds(bytes: number, baud: number, flow: FlowControl): number {
+export function estimateTransferSeconds(bytes: number, baud: number, flow: FlowControl, slow = false): number {
   if (bytes <= 0) return 0;
-  const rate = lineRateBytesPerSec(baud, flow);
+  let rate = lineRateBytesPerSec(baud, flow);
+  // Slow, compatible sending is its own bottleneck: never faster than its chunk plan.
+  if (slow) {
+    const { chunkBytes, delayMs } = chunkPlan(baud, flow, true);
+    rate = Math.min(rate, (chunkBytes * 1000) / delayMs);
+  }
   return Math.max(0.1, Math.round((bytes / rate) * 10) / 10);
 }
 
@@ -160,6 +165,8 @@ export interface DiagReportInput {
   linkDescription: string;
   baud: number;
   flow: FlowControl;
+  /** Slow, compatible sending is on (machine & debug). */
+  slow?: boolean;
   txBytes: number;
   rxBytes: number;
   lastTransfer: { bps: number; pct: number | null } | null;
@@ -207,7 +214,7 @@ export function buildDiagnosticsReport(input: DiagReportInput): string {
   lines.push(
     '',
     'Job settings',
-    `- Format: ${input.format}${input.dialect ? ` (${input.dialect})` : ''} · unit ${input.unit}`,
+    `- Format: ${input.format}${input.dialect ? ` (${input.dialect})` : ''} · unit ${input.unit}${input.slow ? ' · slow, compatible sending' : ''}`,
   );
   if (input.profileLabel) lines.push(`- Machine profile: ${input.profileLabel}`);
   lines.push(`- Saved machines: ${input.machineCount}`, '');

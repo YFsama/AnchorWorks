@@ -8,6 +8,12 @@ describe('estimateTransferSeconds', () => {
     expect(estimateTransferSeconds(960, 9600, 'none')).toBe(1);
   });
 
+  it('slow, compatible sending is its own bottleneck — about 430 B/s whatever the baud', () => {
+    expect(estimateTransferSeconds(430, 115200, 'none', true)).toBe(1);
+    expect(estimateTransferSeconds(430, 9600, 'none', true)).toBe(1);
+    expect(estimateTransferSeconds(430, 9600, 'none', false)).toBe(0.4);
+  });
+
   it('scales with payload and baud', () => {
     expect(estimateTransferSeconds(1920, 9600, 'none')).toBe(2);
     expect(estimateTransferSeconds(1920, 19200, 'none')).toBe(1);

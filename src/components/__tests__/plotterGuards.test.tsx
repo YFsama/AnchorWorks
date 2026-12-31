@@ -281,6 +281,15 @@ describe('PlotterDialog — Cut-first tabs', () => {
     expect(strip(c).getAttribute('data-plotter-link-phase')).toBe('open');
     expect(c.querySelector('[data-testid="plotter-troubleshoot"]')).not.toBeNull();
     expect(c.querySelector('[data-testid="plotter-troubleshoot"]')!.textContent).toContain('Baud rate');
+    // The slow-sending lever lives there too: one click and the shared link sends 64-byte chunks from now on.
+    const slowToggle = c.querySelector('[data-testid="plotter-slow-toggle"]')!;
+    expect(slowToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(getSharedPlotterLink().slow).toBe(false);
+    click(slowToggle);
+    expect(slowToggle.getAttribute('aria-pressed')).toBe('true');
+    expect(getSharedPlotterLink().slow).toBe(true);
+    click(slowToggle);
+    expect(getSharedPlotterLink().slow).toBe(false);
   });
 });
 

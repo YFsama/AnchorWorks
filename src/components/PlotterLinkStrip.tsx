@@ -54,6 +54,10 @@ interface PlotterLinkStripProps {
   /** Reconnect to the last machine whenever the dialog opens (default on). */
   autoConnect: boolean;
   onToggleAutoConnect: () => void;
+  /** Slow, compatible sending — the troubleshoot panel's lever for a board
+   *  that loses bytes at wire rate (no flow control, a tiny buffer). */
+  slowLink?: boolean;
+  onToggleSlowLink?: () => void;
   /** A stream is on the wire: the nudge and the baud lever wait for it — a
    *  relative move or a reopened port mid-job would corrupt the job. */
   busy?: boolean;
@@ -61,7 +65,7 @@ interface PlotterLinkStripProps {
 
 export function PlotterLinkStrip({
   format, unit, baud, native, ports, portsLoading, machineLabel,
-  onConnect, onDisconnect, onRescan, onTryBaud, onOpenMachine, autoConnect, onToggleAutoConnect, busy = false,
+  onConnect, onDisconnect, onRescan, onTryBaud, onOpenMachine, autoConnect, onToggleAutoConnect, slowLink = false, onToggleSlowLink, busy = false,
 }: PlotterLinkStripProps) {
   const t = useT();
   const conn = usePlotterConnect();
@@ -71,7 +75,8 @@ export function PlotterLinkStrip({
 
   // The browser never names its port: say what it is instead of the placeholder.
   const portName = conn.port === WEB_PORT ? t('authorized serial port') : conn.port;
-  const portLabel = simulated ? t('Virtual plotter (rehearsal mode)') : conn.port ? `${portName} @ ${conn.baud}` : `${conn.baud}`;
+  const portLabel = (simulated ? t('Virtual plotter (rehearsal mode)') : conn.port ? `${portName} @ ${conn.baud}` : `${conn.baud}`)
+    + (slowLink ? ` · ${t('slow')}` : '');
   // Every port with the adapter behind it — the chip is how an operator tells
   // the cutter's cable from the Arduino on the next socket.
   const portsLine = ports
@@ -280,6 +285,21 @@ export function PlotterLinkStrip({
                 </button>
               ))}
             </span>
+            {onToggleSlowLink && (
+              <span className="flex w-full flex-wrap items-center gap-2">
+                <span className="text-muted">{t('Job stops half-way or cuts garbage?')}</span>
+                <button
+                  type="button"
+                  className={`btn py-0.5! px-1.5! text-[11px]! ${slowLink ? 'border-warning text-warning' : ''}`}
+                  aria-pressed={slowLink}
+                  onClick={onToggleSlowLink}
+                  data-testid="plotter-slow-toggle"
+                  title={t('Small chunks with a real pause after each — for a board that loses bytes at wire rate (no flow control, a tiny buffer). About 430 B/s.')}
+                >
+                  {t('Slow, compatible sending')}: {slowLink ? t('on') : t('off')}
+                </button>
+              </span>
+            )}
           </li>
           <li className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-ink">4. {t('The machine')}</span>

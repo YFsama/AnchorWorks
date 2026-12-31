@@ -258,6 +258,18 @@ describe('generateGCode — spindle / laser option', () => {
     expect(loadPlotterPrefs().opts?.spindle).toBeUndefined();
     window.localStorage.clear();
   });
+
+  it("round-trips the link preferences — autoConnect and slowLink — and drops anything that is not a boolean", () => {
+    savePlotterPrefs({
+      opts: defaultPlotterOptions, format: 'hpgl', materialId: '', baud: 9600, flowControl: 'none', lastPort: '', profileId: 'china-clone',
+      autoConnect: false, slowLink: true,
+    });
+    expect(loadPlotterPrefs()).toMatchObject({ autoConnect: false, slowLink: true });
+    window.localStorage.setItem('vector.plotter.prefs', JSON.stringify({ slowLink: 'yes', autoConnect: 1 }));
+    expect(loadPlotterPrefs().slowLink).toBeUndefined();
+    expect(loadPlotterPrefs().autoConnect).toBeUndefined();
+    window.localStorage.clear();
+  });
 });
 
 describe('generateHPGL', () => {

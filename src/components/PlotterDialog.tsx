@@ -168,6 +168,11 @@ export function PlotterDialog() {
   const [flow, setFlow] = useState<FlowControl>(savedPrefs.flowControl ?? 'none');
   // Reconnect to the last machine when the dialog opens (default on).
   const [autoConnect, setAutoConnect] = useState(savedPrefs.autoConnect !== false);
+  // Slow, compatible sending (default off) — for boards whose buffer overflows at wire rate.
+  const [slowLink, setSlowLink] = useState(savedPrefs.slowLink === true);
+  useEffect(() => {
+    getSharedPlotterLink().slow = slowLink;
+  }, [slowLink]);
   const connectState = usePlotterConnect();
   const [jobProgress, setJobProgress] = useState<{ sent: number; total: number; eta: number | null } | null>(null);
   // True while the operator paused the running job stream (see togglePauseJob).
@@ -289,8 +294,8 @@ export function PlotterDialog() {
 
   // Round-trip the machine settings whenever any of them change.
   useEffect(() => {
-    savePlotterPrefs({ opts, format, materialId, baud, flowControl: flow, lastPort: selectedPort, profileId, baudManual, autoConnect });
-  }, [opts, format, materialId, baud, flow, selectedPort, profileId, baudManual, autoConnect]);
+    savePlotterPrefs({ opts, format, materialId, baud, flowControl: flow, lastPort: selectedPort, profileId, baudManual, autoConnect, slowLink });
+  }, [opts, format, materialId, baud, flow, selectedPort, profileId, baudManual, autoConnect, slowLink]);
 
   /** Baud chosen by the operator: kept from then on, whatever it is. */
   const setBaud = (value: number) => { setBaudManual(true); setBaudState(value); };
@@ -1412,7 +1417,7 @@ export function PlotterDialog() {
   // is ~25 s of streaming before the blade moves; the operator should see
   // that coming. Uses the generated preview code when present.
   const transferEstimateLabel = code
-    ? ` · ${t('transfer')} ~${estimateTransferSeconds(code.length, baud, flow)}s @${baud}`
+    ? ` · ${t('transfer')} ~${estimateTransferSeconds(code.length, baud, flow, slowLink)}s @${baud}${slowLink ? ` ${t('slow')}` : ''}`
     : '';
   const allColorsVisible = colors.length > 0 && mutedColors.size === 0;
   const noColorsVisible = colors.length > 0 && visibleColors.length === 0;
@@ -2226,6 +2231,8 @@ export function PlotterDialog() {
             onOpenMachine={() => setTab('machine')}
             autoConnect={autoConnect}
             onToggleAutoConnect={() => setAutoConnect(!autoConnect)}
+            slowLink={slowLink}
+            onToggleSlowLink={() => setSlowLink(!slowLink)}
             busy={busy}
           />
         </div>
