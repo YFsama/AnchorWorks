@@ -23,7 +23,7 @@ worth knowing. Table of what `chipForVidPid` recognises:
 | `1A86:55D4` | CH9102F | **high** | 9600 | — | confirmed |
 | `1A86:55D3` | CH343 | **high** | 9600 | — | confirmed (WCH udev rules) |
 | `1A86:55D5` | CH9103 / CH9104 family | **high** | 9600 | — | confirmed (WCH udev rules) |
-| `4348:5523` | **HL-340** cable — a CH340 clone under WinChipHead's ID; the cable cheap cutters ship with | **high** | 9600 | needs the WCH CH341SER driver | confirmed (SparkFun / WCH driver guides) |
+| `4348:5523` | **HL-340** cable — a CH340 clone under WinChipHead's ID; the cable cheap cutters ship with | **high** | 9600 | needs the WCH CH341SER driver | confirmed (USB-ID databases list it under WinChipHead; the CH340 driver is what it takes) |
 | `067B:2303` | Prolific PL2303 (HX/HXD/TA/TB) | medium | 9600 | **"PL2303HXA PHASED OUT SINCE 2012"** on Windows 10/11 = counterfeit HX; roll the driver back (pre-2018 Prolific driver) or use a CH340 cable | confirmed (Prolific end-of-life notice, widely reported) |
 | `067B:23A3`, `:AAA2`, `:AAA3` | PL2303GC/MX/GT, PL2303 (IODATA), PL2303X — the genuine current parts | medium | 9600 | — | confirmed (Prolific) |
 | `0403:6001/6006/6015/6014` | FTDI FT232R / FT231X / FT232H | medium | 9600 | FTDI's 2014 update bricked counterfeit FT232Rs (VID 0000) | confirmed |

@@ -2561,6 +2561,60 @@ function buildTopics(t: (k: string) => string): Topic[] {
       ),
     },
     {
+      id: 'plotter-brands',
+      category: t('Plotter & cutter'),
+      title: t('Chinese cutters: brands, USB adapters, drivers'),
+      keywords: t('china chinese clone jinka pixmax goldcut liyu vicsign creation pcut kingcut redsail teneth rabbit skycut seiki refine ch340 hl-340 pl2303 driver com port printer mode brand profile baud'),
+      body: () => (
+        <>
+          <P>
+            Nearly every Chinese vinyl cutter is a Roland-compatible HP-GL
+            machine at heart, behind a USB-to-serial cable. Two things differ
+            from brand to brand — the <strong>baud rate</strong> and the{' '}
+            <strong>cable’s chip</strong> — and both are covered by the machine
+            profile and the port list.
+          </P>
+          <H>Pick your brand</H>
+          <UL>
+            <li><strong>Roland-compatible (China)</strong> — Rabbit / King Rabbit, Teneth, Redsail, Refine, Seiki, SkyCut, Saga…: HP-GL at 9600; the default for an unnamed clone.</li>
+            <li><strong>Jinka 金卡</strong> (also PixMax and GoldCut) — JK boards at 9600; their CH340 link crashes on a long single line (the app writes one statement per line). The XL Pro / PRO is a USB printer-class device with no COM port unless its USB mode is set to Virtual COM.</li>
+            <li><strong>Liyu 力宇 TC / TMC</strong> — fixed at <strong>19200</strong>, not 9600; the USB is the plotter’s own CDC, not a CH340. The SC series is 9600: use the clone profile.</li>
+            <li><strong>Vicsign</strong> — 38400; the origin is the lower-right corner and X grows leftward, so a job “at the blade” comes out mirrored unless Mirror is on.</li>
+            <li><strong>Creation PCut / KingCut</strong> — 9600 or 38400 (a panel setting); a CT630 lifts the blade on <code>PU x,y</code> but does not travel — the app sends <code>PU;</code> then <code>PAx,y;</code> for every move.</li>
+          </UL>
+          <P>
+            All of them keep flow control on <strong>none (paced)</strong>:
+            the vendor software (ArtCut, SignTools) sets RTS/CTS, which is
+            fine on a cable that wires CTS and blocks all output on a USB
+            adapter that does not. Paced output works either way. Moves are
+            absolute and never negative, and the <strong>Nudge</strong> goes
+            to the origin, 3 mm out and back — some boards ignore relative
+            moves or reject negative numbers.
+          </P>
+          <H>The port is the cable’s chip</H>
+          <UL>
+            <li><strong>CH340 / CH341 / CH9102 / CH343</strong> (WCH) and the <strong>HL-340</strong> clone cable — the cutter adapters. Windows 10/11 installs the driver by itself. A CH340 port that stopped working after a Windows update (November 2024: KB5046613 / KB5046542) needs WCH’s CH341SER driver again — and Windows kept from replacing it.</li>
+            <li><strong>PL2303</strong> (Prolific) — “PL2303HXA PHASED OUT SINCE 2012” in Device Manager means a counterfeit chip: roll back to an older Prolific driver, or use a CH340 cable.</li>
+            <li><strong>FTDI</strong> (Vicsign, Creation), <strong>CP2102</strong> (grbl boards), <strong>native CDC</strong> (Liyu TC; Jinka XL Pro in Virtual COM mode).</li>
+            <li><strong>No COM port at all?</strong> Newer Jinka XL Pro / PRO, SkyCut, Secabo and Vevor boards are USB <em>printer</em>-class devices. Switch the machine’s USB mode to Virtual COM (serial) on its panel — a printer cannot be talked to over a serial port.</li>
+          </UL>
+          <H>When the port will not open</H>
+          <P>
+            The troubleshoot panel reads the Windows error code, so it says
+            which of three things it is: <strong>in use</strong> by another
+            program (close the cutter’s own software or a serial monitor),{' '}
+            <strong>gone</strong> (replug the cutter), or <strong>refused by
+            its driver</strong> (a counterfeit or outdated USB-serial driver:
+            reinstall the chip maker’s driver, or try another cable).
+          </P>
+          <Note>
+            Every setting above is sourced in{' '}
+            <code>docs/research-cutters-china-aidcut-2026-12.md</code>.
+          </Note>
+        </>
+      ),
+    },
+    {
       id: 'plotter-console',
       category: t('Plotter & cutter'),
       title: t('Plotter debug console'),

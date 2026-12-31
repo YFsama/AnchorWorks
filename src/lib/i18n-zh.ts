@@ -3787,6 +3787,8 @@ export const zhDict: Record<string, string> = {
   "Rotation-aware nesting": "旋转感知排料",
   "CSV data merge": "CSV 数据合并",
   "Plotter debug console": "刻字机调试控制台",
+  "Chinese cutters: brands, USB adapters, drivers": "国产刻字机：品牌、USB 转接器与驱动",
+  "china chinese clone jinka pixmax goldcut liyu vicsign creation pcut kingcut redsail teneth rabbit skycut seiki refine ch340 hl-340 pl2303 driver com port printer mode brand profile baud": "国产 兼容机 jinka 金卡 pixmax goldcut 力宇 liyu vicsign 创世 creation pcut kingcut 红帆 redsail teneth rabbit 斯卡 skycut seiki refine ch340 hl-340 pl2303 驱动 串口 打印机模式 品牌 机型档案 波特率",
   "Connect, position & calibrate": "连接、定位与校准",
   "connect scan identify port virtual plotter rehearsal jog position set origin calibrate blade offset overcut force test distance dry run": "连接 扫描 识别 端口 虚拟刻字机 演练 点动 位置 设原点 校准 刀偏 过切 刀压测试 距离 空走",
   "Canvas operability": "画布操作速查",
