@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { MACHINE_PROFILES, getMachineProfile, profileConnectInit, profileForceSpeed } from '../machineProfiles';
+import { zhDict } from '../i18n-zh';
 
 describe('MACHINE_PROFILES', () => {
   it('has unique ids and valid dialect / baud / flow fields', () => {
@@ -24,6 +25,34 @@ describe('MACHINE_PROFILES', () => {
     for (const id of ['roland-camm1', 'graphtec-ce', 'graphtec-fc', 'china-clone', 'mimaki-cg', 'summa', 'gcc']) {
       expect(ids.has(id)).toBe(true);
     }
+  });
+
+  it('the Chinese families whose baud or board differs have a profile each', () => {
+    const ids = new Set(MACHINE_PROFILES.map(p => p.id));
+    for (const id of ['jinka-jk', 'liyu-tc', 'vicsign', 'creation-pcut']) expect(ids.has(id)).toBe(true);
+    expect(getMachineProfile('liyu-tc')!.baud).toBe(19200);      // TC/TMC manual: fixed 19200
+    expect(getMachineProfile('vicsign')!.baud).toBe(38400);      // HW/HS manuals
+    expect(getMachineProfile('jinka-jk')!.baud).toBe(9600);
+    expect(getMachineProfile('creation-pcut')!.baud).toBe(9600);
+    for (const id of ['jinka-jk', 'liyu-tc', 'vicsign', 'creation-pcut']) {
+      const p = getMachineProfile(id)!;
+      expect(p.dialect).toBe('roland-camm');
+      expect(p.flowControl).toBe('none'); // paced output works with or without CTS wiring
+      expect(p.statusQueries).toBe(false);
+    }
+    // The field facts that made them separate profiles are in their notes.
+    expect(getMachineProfile('jinka-jk')!.quirks.join(' ')).toMatch(/overflows the buffer/);
+    expect(getMachineProfile('creation-pcut')!.quirks.join(' ')).toMatch(/PU;/);
+    expect(getMachineProfile('vicsign')!.quirks.join(' ')).toMatch(/LOWER RIGHT/);
+    expect(getMachineProfile('liyu-tc')!.quirks.join(' ')).toMatch(/CDC/);
+  });
+
+  it('every profile string reads in Chinese — brand, label, models and notes reach t() through data', () => {
+    const missing: string[] = [];
+    for (const p of MACHINE_PROFILES) {
+      for (const s of [p.brand, p.label, p.models, ...p.quirks]) if (!(s in zhDict)) missing.push(`${p.id}: ${s}`);
+    }
+    expect(missing).toEqual([]);
   });
 
   it('the China-clone profile targets the 文泰/Artcut reality', () => {

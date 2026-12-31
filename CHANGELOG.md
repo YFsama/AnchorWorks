@@ -20,7 +20,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
   * **port open — machine not confirmed yet** (amber): the port is ours, the
     machine has not proved it is listening. Nothing is blocked — a job may be
     sent — and *Nudge the head* offers the one test that always works on a
-    Chinese clone: a 3 mm pen-up move out and back (`PU;PR120,0;PR-120,0;PA;`
+    Chinese clone: a 3 mm pen-up move out and back from the origin (`PU;PA0,0;PA120,0;PA0,0;`
     / two cancelling grbl jogs). *Yes, it moved* turns the bar green;
   * connected (green) only once the machine answered the working-area query
     or the operator saw the head move — never merely because the OS opened
@@ -86,6 +86,37 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the rule that every string on those surfaces has a Chinese entry (117 more
   entries for the Cutting tab, machine bar and job card; dead keys removed).
 
+### Added — the domestic brands, adapter by adapter
+- **Machine profiles for the Chinese families whose baud or board differs**
+  (`machineProfiles.ts`; every fact sourced in
+  `docs/research-cutters-china-aidcut-2026-12.md`): *Jinka JK / PixMax /
+  GoldCut* (9600; its CH340 link crashes on a long single line), *Liyu
+  TC/TMC* (**19200**, fixed by the manual; native-CDC USB), *Vicsign HL/HP/HS/
+  HW* (**38400**; origin at the lower right, X grows leftward), *Creation PCut
+  / KingCut* (`PU x,y` lifts but does not travel). The Roland-compatible
+  (China) profile now names Rabbit / Teneth / Redsail / Refine / Seiki /
+  SkyCut and says what the vendor software's RTS/CTS setting means on a USB
+  adapter. `OI;` model strings map to these profiles, and every profile
+  string — brand, label, models, notes — has a Chinese entry (a test guards
+  it; 20 had none).
+- **The adapter table knows the whole WCH family** (CH340/340S/341/343/9102/
+  9103 — one entry was labelled "CH549"), the **HL-340 clone cable** cheap
+  cutters ship with (`4348:5523`), the current Prolific parts, FT232H,
+  CP2102N, ESP32 and the Arduino boards that run grbl. The troubleshoot panel
+  names the chip on every port and prints the driver trouble a present
+  adapter is known for: *PL2303HXA PHASED OUT* (counterfeit HX), HL-340
+  (needs CH341SER), CH340 ports broken by the November 2024 Windows updates
+  (KB5046613 / KB5046542).
+- **A port that would not open is explained by its cause** (`plotterGate.ts`):
+  the Windows error *number* is read first — on a Chinese Windows
+  `拒绝访问 (os error 5)` has no English word to match — so "in use" (5/32),
+  "gone" (2/3) and "driver refused" (87/433/31) each get their own next step
+  instead of one fixed "another program is using the port" line under every
+  failure alike.
+- *No serial ports detected* now also says that a cutter in **"printer" USB
+  mode** appears as a printer, not a COM port (AIDCut-class machines expose
+  exactly that switch).
+
 ### Changed
 - The dialog is 880 px wide; the status-bar chip follows the same three-state
   session as the dialog (green only when verified) and connects through the
@@ -116,12 +147,22 @@ project adheres to [Semantic Versioning](https://semver.org/).
   can sit on the open for good.
 - Connecting a real port while the virtual plotter was up read "already
   open" and never reached the machine; the rehearsal now ends first.
-- The nudge and every jog leave the plotter in absolute mode (`PA;` after the
-  relative move), so a "move to coordinates" typed right after a nudge no
-  longer travels relatively.
+- Every jog leaves the plotter in absolute mode (`PA;` after the relative
+  move), so a "move to coordinates" typed right after a jog no longer
+  travels relatively.
 - The preflight confirm lists every error-level finding, not only the first.
 - The canvas overlay's material band starts at the origin's X line (the job's
   corner under job placement), not at document x = 0.
+- **Every travel is `PU;PAx,y;`** — jobs, force test, dry run, corner tour and
+  *Move to*. A Creation CT630 lifts the blade on `PUx,y` and never moves
+  (InkCut #425); the two-statement form is what every board moves on.
+  Absolute and never negative: some Chinese boards reject negative
+  coordinates.
+- **The nudge is `PU;PA0,0;PA120,0;PA0,0;`**, no longer
+  `PU;PR120,0;PR-120,0;PA;`: some boards ignore `PR`, others reject negative
+  coordinates — the worst case being a head that moves out and never comes
+  back, putting the next job 3 mm off. It goes to the origin the operator
+  set (where the head is), out 3 mm and back.
 
 ## [0.20.0] — 2026-11-27
 

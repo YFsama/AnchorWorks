@@ -41,16 +41,18 @@ interface ChipEntry extends ChipInfo {
   pid?: number;
 }
 
+const WCH_DRIVER_NOTE = 'A CH340 port that stopped working after a Windows update (November 2024: KB5046613 / KB5046542): reinstall WCH’s CH341SER driver, then keep Windows from replacing it again.';
+
 const CHIP_DB: ChipEntry[] = [
   // WCH — the defacto standard inside Chinese cutter clones. Every serial-mode
   // PID the family enumerates with; all of them are the same cable to us.
-  { vid: 0x1a86, pid: 0x7523, chip: 'CH340/CH341', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
-  { vid: 0x1a86, pid: 0x7522, chip: 'CH340', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
-  { vid: 0x1a86, pid: 0x7584, chip: 'CH340S', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
-  { vid: 0x1a86, pid: 0x5523, chip: 'CH341', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
-  { vid: 0x1a86, pid: 0x55d4, chip: 'CH9102', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
-  { vid: 0x1a86, pid: 0x55d3, chip: 'CH343', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
-  { vid: 0x1a86, pid: 0x55d5, chip: 'CH9103/CH9104', maker: 'WCH', likelihood: 'high', probeBaud: 9600 },
+  { vid: 0x1a86, pid: 0x7523, chip: 'CH340/CH341', maker: 'WCH', likelihood: 'high', probeBaud: 9600, driverNote: WCH_DRIVER_NOTE },
+  { vid: 0x1a86, pid: 0x7522, chip: 'CH340', maker: 'WCH', likelihood: 'high', probeBaud: 9600, driverNote: WCH_DRIVER_NOTE },
+  { vid: 0x1a86, pid: 0x7584, chip: 'CH340S', maker: 'WCH', likelihood: 'high', probeBaud: 9600, driverNote: WCH_DRIVER_NOTE },
+  { vid: 0x1a86, pid: 0x5523, chip: 'CH341', maker: 'WCH', likelihood: 'high', probeBaud: 9600, driverNote: WCH_DRIVER_NOTE },
+  { vid: 0x1a86, pid: 0x55d4, chip: 'CH9102', maker: 'WCH', likelihood: 'high', probeBaud: 9600, driverNote: WCH_DRIVER_NOTE },
+  { vid: 0x1a86, pid: 0x55d3, chip: 'CH343', maker: 'WCH', likelihood: 'high', probeBaud: 9600, driverNote: WCH_DRIVER_NOTE },
+  { vid: 0x1a86, pid: 0x55d5, chip: 'CH9103/CH9104', maker: 'WCH', likelihood: 'high', probeBaud: 9600, driverNote: WCH_DRIVER_NOTE },
   // HL-340 — the cheap CH340 clone cable many cutters ship with, under
   // WinChipHead's own vendor id (WCH's driver covers it like a CH340).
   { vid: 0x4348, pid: 0x5523, chip: 'HL-340 (CH340 clone)', maker: 'WinChipHead', likelihood: 'high', probeBaud: 9600, driverNote: 'An HL-340 cable is a CH340 clone — WCH’s CH341SER driver is the one to install.' },
@@ -94,11 +96,19 @@ export function chipForPort(port: NativeSerialPort): ChipInfo | null {
   return chipForVidPid(port.vid, port.pid);
 }
 
-/** Match a machine model string (HP-GL OI; reply) to a profile id. */
+/** Match a machine model string (HP-GL OI; reply) to a profile id. The
+ *  Chinese families are asked first and specifically: a Jinka JK, a Liyu TC,
+ *  a Vicsign and a Creation PCut each have a profile of their own because
+ *  their baud or their board differs; everything else from that ecosystem
+ *  is the Roland-compatible clone. */
 export function suggestProfileFromModel(model: string): string | null {
   const m = model.trim().toUpperCase();
   if (!m) return null;
-  if (/(PCUT|CREATION|LIYU|RABBIT|TENETH|REDSAIL|SAGA|UKCUTTER|ANJC|MEIHUA|文泰)/.test(m)) return 'china-clone';
+  if (/(JINKA|PIXMAX|GOLDCUT|KAXING|\bJK\s?-?\d{3,4})/.test(m)) return 'jinka-jk';
+  if (/LIYU/.test(m)) return /\bTM?C\s?-?\d/.test(m) ? 'liyu-tc' : 'china-clone'; // TC/TMC: 19200; SC: 9600
+  if (/VICSIGN/.test(m)) return 'vicsign';
+  if (/(P\s?CUT|KINGCUT|CREATION|\bCTN?\s?-?\d{3,4}\b|\bC[SR]\s?-?\d{3,4}\b)/.test(m)) return 'creation-pcut';
+  if (/(RABBIT|TENETH|REDSAIL|SAGA|UKCUTTER|ANJC|MEIHUA|REFINE|SEIKI|SKYCUT|文泰)/.test(m)) return 'china-clone';
   if (/\b(GX|GS)\s?-?\d/.test(m) || /CAMM/.test(m)) return 'roland-camm1';
   if (/PNC/.test(m)) return 'roland-pnc';
   if (/(CRAFT\s?ROBO|CE\s?LITE)/.test(m)) return 'graphtec-ce';

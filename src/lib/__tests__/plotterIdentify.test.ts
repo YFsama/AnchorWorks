@@ -59,11 +59,11 @@ describe('chipForVidPid', () => {
     expect(chipForVidPid(0x303a, 0x1001)!.probeBaud).toBe(115200);
   });
 
-  it('only the adapters with a known driver trouble carry a note, and every note reads in Chinese', () => {
-    expect(chipForVidPid(0x1a86, 0x7523)!.driverNote).toBeUndefined();
-    const noted = [[0x4348, 0x5523], [0x067b, 0x2303]].map(([vid, pid]) => chipForVidPid(vid, pid)!.driverNote!);
-    expect(noted[0]).toContain('HL-340');
-    expect(noted[1]).toContain('PHASED OUT');
+  it('adapters with a known driver trouble carry a note, and every note reads in Chinese', () => {
+    const noted = [[0x1a86, 0x7523], [0x4348, 0x5523], [0x067b, 0x2303]].map(([vid, pid]) => chipForVidPid(vid, pid)!.driverNote!);
+    expect(noted[0]).toContain('CH341SER'); // the WCH family's Windows-update trouble
+    expect(noted[1]).toContain('HL-340');
+    expect(noted[2]).toContain('PHASED OUT');
     // The unknown-PID maker guess must not inherit a note from a sibling part.
     expect(chipForVidPid(0x067b, 0xffff)!.driverNote).toBeUndefined();
     expect(noted.filter(note => !(note in zhDict))).toEqual([]);
@@ -85,9 +85,26 @@ describe('suggestProfileFromModel', () => {
   });
 
   it('recognises the Chinese clone families', () => {
-    expect(suggestProfileFromModel('Creation PCut')).toBe('china-clone');
     expect(suggestProfileFromModel('LIYU SC631')).toBe('china-clone');
     expect(suggestProfileFromModel('Redsail RS720')).toBe('china-clone');
+    expect(suggestProfileFromModel('Teneth TH-1360L')).toBe('china-clone');
+    expect(suggestProfileFromModel('SkyCut C24')).toBe('china-clone');
+    expect(suggestProfileFromModel('Refine MH-871')).toBe('china-clone');
+    expect(suggestProfileFromModel('Seiki SK-870T')).toBe('china-clone');
+  });
+
+  it('gives the families whose baud or board differs a profile of their own', () => {
+    expect(suggestProfileFromModel('JINKA JK721')).toBe('jinka-jk');
+    expect(suggestProfileFromModel('PixMax 720')).toBe('jinka-jk');
+    expect(suggestProfileFromModel('GoldCut JK1351')).toBe('jinka-jk');
+    expect(suggestProfileFromModel('LIYU TC631')).toBe('liyu-tc');      // fixed 19200
+    expect(suggestProfileFromModel('Vicsign HW630')).toBe('vicsign');    // 38400
+    expect(suggestProfileFromModel('Creation PCut')).toBe('creation-pcut');
+    expect(suggestProfileFromModel('CT630')).toBe('creation-pcut');
+    expect(suggestProfileFromModel('KingCut CTN-1390')).toBe('creation-pcut');
+    // Brand machines keep their own answers.
+    expect(suggestProfileFromModel('GCC Puma II')).toBe('gcc');
+    expect(suggestProfileFromModel('CG-60SL')).toBe('mimaki-cg');
   });
 
   it('returns null for silence or unknown models', () => {
