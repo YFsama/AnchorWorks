@@ -62,6 +62,8 @@ export function PlotterHomePane({
   const placement = opts.placement ?? 'job';
   const copies = Math.max(1, Math.round(opts.copies ?? 1));
   const copyGap = opts.copyGapUnits ?? 5;
+  const rows = Math.max(1, Math.round(opts.rows ?? 1));
+  const rowGap = opts.rowGapUnits ?? copyGap;
   const hasPaths = previewPaths.length > 0;
   // Sending is possible from "open" too: the job itself proves the link.
   const linkUp = conn.phase === 'open' || conn.phase === 'verified';
@@ -95,6 +97,8 @@ export function PlotterHomePane({
                 placement={placement}
                 copies={copies}
                 copyGapMm={unit === 'mm' ? copyGap : copyGap * 25.4}
+                rows={rows}
+                rowGapMm={unit === 'mm' ? rowGap : rowGap * 25.4}
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center" data-testid="plotter-home-empty">
@@ -266,7 +270,7 @@ export function PlotterHomePane({
             </span>
           </div>
 
-          <div className="grid grid-cols-[auto_1fr_1fr] items-end gap-x-2">
+          <div className="grid grid-cols-[auto_1fr_1fr_1fr_1fr] items-end gap-x-2">
             <label className="flex items-center gap-1.5 pb-1 text-ink" title={t('Mirror output horizontally — required for heat-transfer vinyl (HTV).')}>
               <input
                 type="checkbox"
@@ -286,12 +290,12 @@ export function PlotterHomePane({
                 className="input-num"
                 value={copies}
                 onChange={(e) => setOpts(o => ({ ...o, copies: Math.max(1, Math.min(50, Math.round(+e.target.value) || 1)) }))}
-                aria-label={t('Copies')}
+                aria-label={t('Copies across, in a row')}
                 data-testid="plotter-home-copies"
               />
             </label>
             <label className="block">
-              <span className="field-label mb-1">{t('Gap')} ({unit})</span>
+              <span className="field-label mb-1" title={`${t('Gap between copies')} (${unit})`}>{t('Gap X')}</span>
               <input
                 type="number"
                 min={0}
@@ -301,6 +305,34 @@ export function PlotterHomePane({
                 value={copyGap}
                 onChange={(e) => setOpts(o => ({ ...o, copyGapUnits: Math.max(0, +e.target.value) }))}
                 aria-label={t('Gap between copies')}
+                data-testid="plotter-home-gap-x"
+              />
+            </label>
+            <label className="block">
+              <span className="field-label mb-1" title={t('Rows of copies')}>{t('Rows')}</span>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                className="input-num"
+                value={rows}
+                onChange={(e) => setOpts(o => ({ ...o, rows: Math.max(1, Math.min(50, Math.round(+e.target.value) || 1)) }))}
+                aria-label={t('Rows along the feed direction — copies × rows pieces in one job')}
+                data-testid="plotter-home-rows"
+              />
+            </label>
+            <label className="block">
+              <span className="field-label mb-1" title={`${t('Gap between rows')} (${unit})`}>{t('Gap Y')}</span>
+              <input
+                type="number"
+                min={0}
+                max={1000}
+                step={0.5}
+                className="input-num"
+                value={rowGap}
+                onChange={(e) => setOpts(o => ({ ...o, rowGapUnits: Math.max(0, +e.target.value) }))}
+                aria-label={t('Gap between rows')}
+                data-testid="plotter-home-gap-y"
               />
             </label>
           </div>

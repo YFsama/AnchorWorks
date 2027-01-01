@@ -75,6 +75,10 @@ export interface CanvasCutPreview {
    *  known material width is drawn like any path outside the material. */
   copies?: number;
   copyGapMm?: number;
+  /** Rows of copies along the feed direction and the gap between the rows
+   *  (mm) — the last row is the one that leaves a known material length first. */
+  rows?: number;
+  rowGapMm?: number;
 }
 
 /**

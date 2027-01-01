@@ -172,6 +172,13 @@ test.describe('the cutter main line (virtual plotter)', () => {
     await setNumber(page, copies, '3');
     await expect(placement(dialog).locator('polyline[stroke-dasharray="3 3"]')).toHaveCount(2);
     await expect(placement(dialog).locator('[data-testid="plotter-placement-size"]')).toContainText('3 ×');
+    // Rows: two rows of three — five faint copies in the picture and the size line says 3 × 2; back to one row.
+    await setNumber(page, dialog.locator('[data-testid="plotter-home-rows"]'), '2');
+    await expect(placement(dialog).locator('polyline[stroke-dasharray="3 3"]')).toHaveCount(5);
+    await expect(placement(dialog).locator('[data-testid="plotter-placement-size"]')).toContainText('3 × 2');
+    await shot(page, dialog, 'home-rows');
+    await setNumber(page, dialog.locator('[data-testid="plotter-home-rows"]'), '1');
+    await expect(placement(dialog).locator('polyline[stroke-dasharray="3 3"]')).toHaveCount(2);
     // Start point: at its page position — the note changes, the panel instruction goes.
     await dialog.locator('[data-testid="plotter-home-placement-page"]').click();
     await expect(placement(dialog)).toHaveAttribute('data-placement-mode', 'page');

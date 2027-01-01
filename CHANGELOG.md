@@ -62,6 +62,14 @@ project adheres to [Semantic Versioning](https://semver.org/).
   the Y flip); a known width flags a job that would run off the material —
   copies included — in the picture and on the canvas, and *Start cut* / *Send
   via USB* ask before sending one (*Outside the material* → *Cut anyway*).
+- **Copies in rows** — the array a batch of identical pieces is run off one
+  roll as: *Copies* across, *Rows* along the feed direction, a gap for each
+  (`copies` × `rows` pieces in one job, cut row by row, each pitch the job's
+  far edge plus its gap). The placement picture draws every copy, the size
+  line says `3 × 2`, and a known material length flags the last rows the
+  way a known width flags the last copies. Past 2 m along the material the
+  picture says so: whether a board takes such coordinates in one job is
+  not known for every clone.
 - **Show on canvas outlives the dialog**: the overlay (cut lines, start point
   at the job's corner, the material with its far edge) stays on the main
   canvas after the dialog closes — the modal covers the canvas while open —

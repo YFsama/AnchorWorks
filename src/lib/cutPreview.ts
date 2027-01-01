@@ -51,7 +51,7 @@ export interface CanvasCutPreviewResult {
 
 /** The Plotter settings the overlay needs alongside the paths. */
 export type CanvasCutPreviewSettings = Pick<CanvasCutPreview, 'originBottomLeft' | 'paperHeightMm' | 'mirror'>
-  & Partial<Pick<CanvasCutPreview, 'placement' | 'materialWidthMm' | 'copies' | 'copyGapMm'>>;
+  & Partial<Pick<CanvasCutPreview, 'placement' | 'materialWidthMm' | 'copies' | 'copyGapMm' | 'rows' | 'rowGapMm'>>;
 
 export interface CanvasCutPreviewOptions {
   /** Colours muted in the dialog's cut-by-colour list; paths carrying one are dropped. */
@@ -93,6 +93,11 @@ export interface CutPreviewGeometry {
    *  the last of them reaches, from the origin. */
   copies: number;
   rowEndMm: number;
+  /** Rows of copies along the feed direction (1 unless told), the pitch
+   *  between them and the machine Y the last of them reaches. */
+  rows: number;
+  rowPitchMm: number;
+  farEndMm: number;
   /** Mirrored copy of the paths (where the blade really goes), or null when mirroring is off. */
   ghostPaths: CutPath[] | null;
   /** Document x → machine x (mm from the origin, along the machine's +X). */
@@ -197,6 +202,8 @@ export function toCanvasCutPreview(result: CanvasCutPreviewResult, settings: Can
     ...(settings.materialWidthMm !== undefined ? { materialWidthMm: settings.materialWidthMm } : {}),
     ...(settings.copies !== undefined ? { copies: settings.copies } : {}),
     ...(settings.copyGapMm !== undefined ? { copyGapMm: settings.copyGapMm } : {}),
+    ...(settings.rows !== undefined ? { rows: settings.rows } : {}),
+    ...(settings.rowGapMm !== undefined ? { rowGapMm: settings.rowGapMm } : {}),
   };
 }
 
@@ -248,21 +255,27 @@ export function previewGeometry(preview: CanvasCutPreviewSettings & Pick<CanvasC
         return { x0: mx0, y0: my0, x1: mx1, y1: my1 };
       })()
     : null;
-  // Copies in a row, at the generator's own pitch (plotter.ts replicateJob:
-  // the job's far edge plus the gap) — the last copy is the one that leaves
-  // a known material width first.
+  // Copies in a row at the generator's own pitch (plotter.ts replicateJob:
+  // the job's far edge plus the gap) and rows along the feed direction the
+  // same way — the last copy is the one that leaves a known material width
+  // first, the last row the one that leaves a known length first.
   const copies = Math.max(1, Math.floor(preview.copies && preview.copies > 0 ? preview.copies : 1));
   const copyPitchMm = machineBboxMm ? machineBboxMm.x1 + Math.max(0, preview.copyGapMm ?? 0) : 0;
   const rowEndMm = machineBboxMm ? machineBboxMm.x1 + (copies - 1) * copyPitchMm : 0;
+  const rows = Math.max(1, Math.floor(preview.rows && preview.rows > 0 ? preview.rows : 1));
+  const rowPitchMm = machineBboxMm ? machineBboxMm.y1 + Math.max(0, preview.rowGapMm ?? preview.copyGapMm ?? 0) : 0;
+  const farEndMm = machineBboxMm ? machineBboxMm.y1 + (rows - 1) * rowPitchMm : 0;
+  const pastLength = (machineY: number) => machineY + (rows - 1) * rowPitchMm > paperHeightMm + OUTSIDE_EPS;
   const outside = paths.map(path => path.points.some(([x, y]) => {
     if (materialWidth !== null && machineX(x) + (copies - 1) * copyPitchMm > materialWidth + OUTSIDE_EPS) return true;
     if (placement === 'page') {
-      // Left of the origin, above the page, below the material.
-      return x < -OUTSIDE_EPS || y < -OUTSIDE_EPS || y > paperHeightMm + OUTSIDE_EPS;
+      // Left of the origin, above the page, below the material — and the
+      // last row past the material's end.
+      return x < -OUTSIDE_EPS || y < -OUTSIDE_EPS || y > paperHeightMm + OUTSIDE_EPS || pastLength(toY(y));
     }
     // 'job': the job's corner is the origin, so it is never on the wrong
     // side of it — what can fail is the material it is cut on.
-    return toY(y) > paperHeightMm + OUTSIDE_EPS;
+    return pastLength(toY(y));
   }));
   return {
     bboxMm,
@@ -277,6 +290,9 @@ export function previewGeometry(preview: CanvasCutPreviewSettings & Pick<CanvasC
     outside,
     copies,
     rowEndMm,
+    rows,
+    rowPitchMm,
+    farEndMm,
     ghostPaths: mirror
       ? paths.map(path => ({ ...path, id: `${path.id}#mirror`, points: path.points.map(([x, y]) => [axis - x, y] as [number, number]) }))
       : null,

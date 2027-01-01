@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { X, Download, Loader2, Scissors, Crosshair, Code2, Eye, Image as ImageIcon, Usb, HardDriveDownload, FlipHorizontal2, Route, SquareDashed, Clock, Ruler, FlaskConical, Search, Play, FolderOpen, ChevronDown, Layers, Network, Save, Trash2, Upload, ScanSearch, Zap, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import { useEditor, type CutPath } from '../store/editor';
-import { buildForceTest, buildPlotterOutput, buildTestCut, defaultPlotterOptions, HPGL_DIALECT_LABEL, listSerialPorts, loadPlotterPrefs, savePlotterPrefs, svgToPolylines, applyDriftToPolylines, type HpglDialect, type NativeSerialPort, type PlotterOptions } from '../lib/plotter';
+import { buildForceTest, buildPlotterOutput, buildTestCut, defaultPlotterOptions, HPGL_DIALECT_LABEL, listSerialPorts, placeJob, replicateJob, loadPlotterPrefs, savePlotterPrefs, svgToPolylines, applyDriftToPolylines, type HpglDialect, type NativeSerialPort, type PlotterOptions } from '../lib/plotter';
 import { driftPreviewAt } from '../lib/cutDrift';
 import { addUserMaterial, allMaterials, deleteUserMaterial, exportUserMaterialsJson, importUserMaterialsJson, loadUserMaterials, saveUserMaterials, type UserMaterial } from '../lib/userMaterials';
 import { recordLibError } from '../lib/errorLog';
@@ -493,19 +493,22 @@ export function PlotterDialog() {
   const materialWidthMm = opts.materialWidthUnits && opts.materialWidthUnits > 0
     ? (opts.unit === 'mm' ? opts.materialWidthUnits : opts.materialWidthUnits * 25.4)
     : null;
-  // Copies as the generator lays them out: a row at `copyGapUnits`, in mm for the pictures.
+  // Copies as the generator lays them out: a row at `copyGapUnits`, rows at
+  // `rowGapUnits` (the copy gap unless told), in mm for the pictures.
   const copies = Math.max(1, Math.round(opts.copies ?? 1));
   const copyGapMm = (opts.copyGapUnits ?? 5) * (opts.unit === 'mm' ? 1 : 25.4);
+  const rows = Math.max(1, Math.round(opts.rows ?? 1));
+  const rowGapMm = (opts.rowGapUnits ?? opts.copyGapUnits ?? 5) * (opts.unit === 'mm' ? 1 : 25.4);
   useEffect(() => {
     if (!showOnCanvas) return;
     setCanvasCutPreview(toCanvasCutPreview(
       computeCanvasCutPreview({ mutedColors, curveTolerance: opts.curveTolerance, drift: opts.drift }),
       {
         originBottomLeft: opts.originBottomLeft, paperHeightMm: canvasPaperHeightMm, mirror: opts.mirror,
-        placement: opts.placement ?? 'job', materialWidthMm, copies, copyGapMm,
+        placement: opts.placement ?? 'job', materialWidthMm, copies, copyGapMm, rows, rowGapMm,
       },
     ));
-  }, [open, showOnCanvas, setCanvasCutPreview, previewPaths, mutedColors, opts.curveTolerance, opts.drift, opts.originBottomLeft, canvasPaperHeightMm, materialWidthMm, opts.placement, opts.mirror, copies, copyGapMm]);
+  }, [open, showOnCanvas, setCanvasCutPreview, previewPaths, mutedColors, opts.curveTolerance, opts.drift, opts.originBottomLeft, canvasPaperHeightMm, materialWidthMm, opts.placement, opts.mirror, copies, copyGapMm, rows, rowGapMm]);
 
   // Live job estimate — the numbers a sign shop checks before feeding a
   // metre of vinyl. Built in mm-space from the cut paths (passes expanded),
@@ -549,7 +552,7 @@ export function PlotterDialog() {
     }
     if (opts.optimize) polys = optimizeOrder(polys);
     // Corner count is taken BEFORE the blade-offset adjustment: the corner
-    // loops themselves add ≥15° vertices (their overshoot/retro vertices turn
+    // loops themselves add ≥15° vertices (their overshoot/retrace vertices turn
     // 70–110°), so counting on the adjusted geometry would inflate the
     // corner-swing term 2–5×. LENGTHS, however, must come from the adjusted
     // geometry — the same postProcess order plotter.ts applies to the shipped
@@ -561,7 +564,17 @@ export function PlotterDialog() {
     const preStats = cutStats(polys);
     if (overcutMm > 0) polys = applyOvercut(polys, overcutMm);
     if (bladeOffset > 0) polys = applyBladeOffset(polys, bladeOffset);
-    const s = cutStats(polys);
+    // Copies × rows — the pipeline's last two steps, in its order (placeJob,
+    // then replicateJob): cut length, travel and the time estimate scale with
+    // the whole array. The countdown a machine that reports nothing is judged
+    // by must not be one copy's.
+    const mmPerUnit = opts.unit === 'mm' ? 1 : 25.4;
+    const array = replicateJob(
+      placeJob(polys, opts.placement ?? 'job'),
+      opts.copies ?? 1, (opts.copyGapUnits ?? 0) * mmPerUnit, opts.rows ?? 1, (opts.rowGapUnits ?? opts.copyGapUnits ?? 0) * mmPerUnit,
+    );
+    const copies = Math.max(1, Math.round(array.length / Math.max(1, polys.length)));
+    const s = cutStats(array);
     const feedMmMin = opts.unit === 'mm' ? opts.feedRate : opts.feedRate * 25.4;
     const travelMmMin = opts.unit === 'mm' ? opts.travelRate : opts.travelRate * 25.4;
     // Physics twin (trapezoidal model, cutOptimize.estimateJobSeconds): the
@@ -572,7 +585,7 @@ export function PlotterDialog() {
     // overcut/corner extras are deliberately NOT stacked on this number.
     const accelMmS2 = currentMaterial?.accelMmS2;
     const physicsSeconds = accelMmS2 && feedMmMin > 0 && travelMmMin > 0
-      ? estimateJobSeconds(polys, [0, 0], {
+      ? estimateJobSeconds(array, [0, 0], {
           feedMmMin,
           travelMmMin,
           accelMmS2,
@@ -583,14 +596,15 @@ export function PlotterDialog() {
     // Adjustments are strictly 1:1 per path (loops/overcut add vertices,
     // never paths), so `paths` is the pre-adjustment count by construction —
     // keep it from the captured count regardless, so a future adjustment
-    // that ever dropped a path can't wobble the displayed count.
+    // that ever dropped a path can't wobble the displayed count. Every
+    // per-path number scales with the copies.
     return {
       ...s,
-      paths: polys.length === pathCount ? s.paths : pathCount,
-      corners: preStats.corners,
-      closedPaths: preStats.closedPaths,
+      paths: array.length === pathCount * copies ? s.paths : pathCount * copies,
+      corners: preStats.corners * copies,
+      closedPaths: preStats.closedPaths * copies,
       seconds: estimateSeconds(
-        { ...s, corners: preStats.corners, closedPaths: preStats.closedPaths },
+        { ...s, corners: preStats.corners * copies, closedPaths: preStats.closedPaths * copies },
         feedMmMin,
         travelMmMin,
         { bladeOffsetMm: bladeOffset, overcutMm },
@@ -603,7 +617,7 @@ export function PlotterDialog() {
     // the overcut/corner-loop extras this estimate includes. CutPreview is
     // deliberately left untouched here (its props can't take adjusted polys
     // without refactoring); the numbers agree when both offsets are 0.
-  }, [previewPaths, opts.optimize, opts.feedRate, opts.travelRate, opts.unit, opts.overcutMm, opts.bladeOffsetMm, currentMaterial]);
+  }, [previewPaths, opts.optimize, opts.feedRate, opts.travelRate, opts.unit, opts.overcutMm, opts.bladeOffsetMm, currentMaterial, opts.placement, opts.copies, opts.copyGapUnits, opts.rows, opts.rowGapUnits]);
 
   // Opening the dialog reconnects to the last machine by itself — on the
   // desktop, and in the browser only for a port it is already authorized
@@ -1072,23 +1086,35 @@ export function PlotterDialog() {
     finally { setBusy(false); }
   };
 
-  /** The material check behind *Start cut* and *Send*: with the copies in
-   *  a row, how far the job reaches against a width the operator gave — the
-   *  same judgement the placement picture and the canvas make. Null when it
-   *  fits, or no width is known. */
+  /** The material check behind *Start cut* and *Send*: how far the job
+   *  reaches across (the copies in a row) against a width the operator gave,
+   *  and along the material (the rows) against its length — the same
+   *  judgement the placement picture and the canvas make. Null when it fits
+   *  or neither is known. */
   const materialOverflow = (): string | null => {
-    if (materialWidthMm === null || previewPaths.length === 0) return null;
+    if (previewPaths.length === 0) return null;
     const geo = previewGeometry({
       paths: previewPaths, originBottomLeft: opts.originBottomLeft, paperHeightMm: canvasPaperHeightMm, mirror: opts.mirror,
-      placement: opts.placement ?? 'job', materialWidthMm, copies, copyGapMm,
+      placement: opts.placement ?? 'job', materialWidthMm, copies, copyGapMm, rows, rowGapMm,
     });
     if (!geo.outside.some(Boolean)) return null;
-    const reach = String(Math.round(geo.rowEndMm));
-    const width = String(Math.round(materialWidthMm));
-    return copies > 1
-      ? t('With {n} copies in a row the job reaches {a} mm; the material is {b} mm wide — the last copies run off its edge.')
-          .replace('{n}', String(copies)).replace('{a}', reach).replace('{b}', width)
-      : t('The job reaches {a} mm; the material is {b} mm wide — it runs off the edge.').replace('{a}', reach).replace('{b}', width);
+    const along = String(Math.round(geo.farEndMm));
+    const length = String(Math.round(canvasPaperHeightMm));
+    if (materialWidthMm !== null && geo.rowEndMm > materialWidthMm + 0.01) {
+      const reach = String(Math.round(geo.rowEndMm));
+      const width = String(Math.round(materialWidthMm));
+      return copies > 1
+        ? t('With {n} copies in a row the job reaches {a} mm; the material is {b} mm wide — the last copies run off its edge.')
+            .replace('{n}', String(copies)).replace('{a}', reach).replace('{b}', width)
+        : t('The job reaches {a} mm; the material is {b} mm wide — it runs off the edge.').replace('{a}', reach).replace('{b}', width);
+    }
+    if (geo.farEndMm > canvasPaperHeightMm + 0.01) {
+      return rows > 1
+        ? t('With {n} rows the job reaches {a} mm along the material; it is {b} mm long — the last rows run off its end.')
+            .replace('{n}', String(rows)).replace('{a}', along).replace('{b}', length)
+        : t('The job reaches {a} mm along the material; it is {b} mm long — it runs off its end.').replace('{a}', along).replace('{b}', length);
+    }
+    return null;
   };
 
   /** Preflight gate shared by every job send (Send via USB, Start, the

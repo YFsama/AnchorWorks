@@ -4529,4 +4529,14 @@ export const zhDict: Record<string, string> = {
   'Set the origin at the current blade position (H).': "把刀头当前位置设为原点（H）。",
   'DM/PL command header.': "DM/PL 指令头。",
   'Set blade pressure to {n}.': "刀压设为 {n}。",
+  // ---- copies × rows (the array a batch of identical pieces is run off as) ----
+  'Copies across, in a row': "每行的份数（横排）",
+  'Gap X': "横向间距",
+  'Rows of copies': "行数",
+  'Rows along the feed direction — copies × rows pieces in one job': "沿走纸方向的行数——份数 × 行数 = 一个任务里的总数",
+  'Gap Y': "纵向间距",
+  'Gap between rows': "每行之间的间距",
+  'The array runs {a} mm along the material — whether a board takes that much in one job differs; if the cutter stops, send fewer rows at a time.': "阵列沿材料方向共 {a} mm——主板能否一次接受这么大的坐标各不相同；如果刻字机中途停下，请减少行数分批发送。",
+  'With {n} rows the job reaches {a} mm along the material; it is {b} mm long — the last rows run off its end.': "{n} 行的任务沿材料方向共到 {a} mm；材料长 {b} mm——最后几行会超出末端。",
+  'The job reaches {a} mm along the material; it is {b} mm long — it runs off its end.': "任务沿材料方向到 {a} mm；材料长 {b} mm——会超出末端。",
 };

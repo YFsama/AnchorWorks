@@ -237,6 +237,24 @@ describe('previewGeometry — document → machine mapping', () => {
     expect(farEdge).toBe(row(3).rowEndMm);
   });
 
+  it('rows count: the last row is the one that leaves a known length — and the picture and the output agree on the pitch', () => {
+    const grid = (rows: number, over: Partial<CanvasCutPreview> = {}) =>
+      previewGeometry(preview({ paths: [SQUARE], placement: 'job', paperHeightMm: 130, rows, rowGapMm: 10, ...over }));
+    // The square is 40 mm tall; the generator's pitch is its far edge plus the gap: 50.
+    expect(grid(1)).toMatchObject({ outside: [false], rows: 1, farEndMm: 40 });
+    expect(grid(2)).toMatchObject({ outside: [false], rows: 2, farEndMm: 90 }); // row 2: 50..90 — inside 130
+    expect(grid(3)).toMatchObject({ outside: [true], farEndMm: 140 }); // the third row reaches 140
+    // Nothing said is one row; so are nonsense values; the row gap falls back to the copy gap.
+    expect(previewGeometry(preview({ paths: [SQUARE], placement: 'job', paperHeightMm: 130 }))).toMatchObject({ rows: 1, farEndMm: 40 });
+    expect(grid(-2)).toMatchObject({ rows: 1, outside: [false] });
+    expect(grid(2, { rowGapMm: undefined, copyGapMm: 25 })).toMatchObject({ rowPitchMm: 65, farEndMm: 105 });
+    // The same pitch as the output: plotter.ts replicateJob on the same job.
+    const out = replicateJob([{ points: [[0, 0], [60, 0], [60, 40], [0, 40], [0, 0]], closed: true }], 1, 5, 3, 10);
+    expect(Math.max(...out.map(p => Math.max(...p.points.map(([, y]) => y))))).toBe(grid(3).farEndMm);
+    // Rows and a narrow width both count.
+    expect(grid(2, { materialWidthMm: 50, copies: 2 })).toMatchObject({ outside: [true], rowEndMm: 120, farEndMm: 90 }); // copies at a 60 pitch: no copy gap told
+  });
+
   it('handles an empty preview', () => {
     const g = previewGeometry({ paths: [], originBottomLeft: false, paperHeightMm: 210, mirror: false });
     expect(g.bboxMm).toBeNull();

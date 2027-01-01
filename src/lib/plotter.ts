@@ -69,10 +69,16 @@ export interface PlotterOptions {
   /** Width of the loaded material in the output unit; 0 / undefined = not
    *  told. Known, the fit check can say when a job runs off the roll. */
   materialWidthUnits?: number;
-  /** Number of copies to cut in one job (≥ 1), laid out in a row along X. */
+  /** Copies across, in a row along X (≥ 1). */
   copies?: number;
-  /** Gap between copies, in the output unit. */
+  /** Gap between the copies in a row, in the output unit. */
   copyGapUnits?: number;
+  /** Rows of copies along the feed direction (≥ 1): `copies` × `rows` is
+   *  the whole array, cut row by row — the way a batch of identical pieces
+   *  is run off one roll. Undefined reads as 1 (prefs written before it). */
+  rows?: number;
+  /** Gap between the rows, in the output unit. Undefined = the copy gap. */
+  rowGapUnits?: number;
   curveTolerance: number; // px tolerance for flattening curves
   /** HP-GL only — dialect picks the right wrapper commands per cutter brand. */
   dialect: HpglDialect;
@@ -194,6 +200,8 @@ export const defaultPlotterOptions: PlotterOptions = {
   placement: 'job',
   copies: 1,
   copyGapUnits: 5,
+  rows: 1,
+  rowGapUnits: 5,
   curveTolerance: 0.5,
   dialect: 'bare',
   rolandOvercutUnits: 25,
@@ -286,6 +294,8 @@ function sanitizePlotterOptions(o: Partial<PlotterOptions>): PlotterOptions {
     materialWidthUnits: num(o.materialWidthUnits, 0, 0, 100000),
     copies: Math.round(num(o.copies, d.copies!, 1, 200)),
     copyGapUnits: num(o.copyGapUnits, d.copyGapUnits!, 0, 1000),
+    rows: Math.round(num(o.rows, d.rows!, 1, 200)),
+    rowGapUnits: num(o.rowGapUnits, d.rowGapUnits ?? o.copyGapUnits ?? 0, 0, 1000),
     ...(typeof o.initialize === 'boolean' ? { initialize: o.initialize } : {}),
     curveTolerance: num(o.curveTolerance, d.curveTolerance, 0.01, 20),
     dialect: o.dialect === 'roland-camm' || o.dialect === 'graphtec-fc' || o.dialect === 'dmpl' ? o.dialect : 'bare',
@@ -920,7 +930,9 @@ export function buildPlotterOutput(
   // Placement and copies come last, in machine orientation: by now Y is
   // already flipped for a bottom-left origin and the job is mirrored if it
   // will be, so "the corner nearest the origin" means what the blade sees.
-  polylines = replicateJob(placeJob(polylines, opts.placement ?? 'job'), opts.copies ?? 1, opts.copyGapUnits ?? 0);
+  polylines = replicateJob(
+    placeJob(polylines, opts.placement ?? 'job'), opts.copies ?? 1, opts.copyGapUnits ?? 0, opts.rows ?? 1, opts.rowGapUnits ?? opts.copyGapUnits ?? 0,
+  );
   return format === 'gcode' ? generateGCode(polylines, opts) : generateHPGL(polylines, opts);
 }
 
@@ -945,21 +957,37 @@ export function placeJob(polylines: Polyline[], placement: 'job' | 'page'): Poly
 
 /**
  * `copies` of a (placed) job in a row along X, `gap` apart in the job's
- *  unit. Each copy is cut complete before the next begins — the head travels
- *  between copies, never through a finished one.
+ *  unit — and `rows` of such rows along the feed direction, `rowGap` apart
+ *  (one row unless told otherwise). Each copy is cut complete before the
+ *  next begins — the head travels between copies, never through a finished
+ *  one — and each row before the next, so the finished rows can be weeded
+ *  while the machine goes on. `copies` × `rows` is the whole array: the
+ *  way a batch of identical pieces is run off one roll.
  */
-export function replicateJob(polylines: Polyline[], copies: number, gap: number): Polyline[] {
+export function replicateJob(polylines: Polyline[], copies: number, gap: number, rows = 1, rowGap = gap): Polyline[] {
   const n = Math.max(1, Math.floor(Number.isFinite(copies) ? copies : 1));
-  if (n === 1 || polylines.length === 0) return polylines;
-  let maxX = -Infinity;
-  for (const pl of polylines) for (const [x] of pl.points) if (x > maxX) maxX = x;
-  if (!Number.isFinite(maxX)) return polylines;
-  const pitch = maxX + Math.max(0, Number.isFinite(gap) ? gap : 0);
+  const m = Math.max(1, Math.floor(Number.isFinite(rows) ? rows : 1));
+  if ((n === 1 && m === 1) || polylines.length === 0) return polylines;
+  let maxX = -Infinity, maxY = -Infinity;
+  for (const pl of polylines) for (const [x, y] of pl.points) {
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  if (!Number.isFinite(maxX) || !Number.isFinite(maxY)) return polylines;
+  // Pitch from the job's far edge plus the gap (not its width): a page-placed
+  // row keeps the gap it was told.
+  const pitchX = maxX + Math.max(0, Number.isFinite(gap) ? gap : 0);
+  const pitchY = maxY + Math.max(0, Number.isFinite(rowGap) ? rowGap : 0);
   const out: Polyline[] = [];
-  for (let i = 0; i < n; i++) {
-    const dx = i * pitch;
-    for (const pl of polylines) {
-      out.push(i === 0 ? pl : { closed: pl.closed, points: pl.points.map(([x, y]) => [x + dx, y] as [number, number]) });
+  for (let r = 0; r < m; r++) {
+    const dy = r * pitchY;
+    for (let i = 0; i < n; i++) {
+      const dx = i * pitchX;
+      for (const pl of polylines) {
+        out.push(r === 0 && i === 0
+          ? pl
+          : { closed: pl.closed, points: pl.points.map(([x, y]) => [x + dx, y + dy] as [number, number]) });
+      }
     }
   }
   return out;

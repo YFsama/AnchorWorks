@@ -971,6 +971,21 @@ describe('copies', () => {
     expect(replicateJob(one, 2.9, Number.NaN)).toHaveLength(2); // floors, gap 0
     expect(replicateJob([], 5, 5)).toEqual([]);
   });
+
+  it('replicateJob lays copies × rows out row by row, each pitch the job\'s far edge plus its gap', () => {
+    const one = [{ points: [[0, 0], [60, 0], [60, 40], [0, 40], [0, 0]] as Array<[number, number]>, closed: true }];
+    expect(replicateJob(one, 2, 5, 1)).toHaveLength(2); // one row unless told
+    expect(replicateJob(one, 2, 5, Number.NaN)).toHaveLength(2);
+    const grid = replicateJob(one, 3, 5, 2, 10);
+    expect(grid).toHaveLength(6);
+    const corner = (pl: typeof one[number]) => pl.points[1]; // the far corner of each copy
+    // Row by row: three across at 65 mm (60 + 5), then the second row 50 mm up (40 + 10).
+    expect(grid.map(corner)).toEqual([[60, 0], [125, 0], [190, 0], [60, 50], [125, 50], [190, 50]]);
+    // The first copy is the job itself, untouched.
+    expect(grid[0]).toBe(one[0]);
+    // No row gap told: the copy gap is used for both.
+    expect(replicateJob(one, 1, 7, 2).map(corner)).toEqual([[60, 0], [60, 47]]);
+  });
 });
 
 describe('placement and copies survive the prefs round-trip', () => {
@@ -978,16 +993,16 @@ describe('placement and copies survive the prefs round-trip', () => {
     savePlotterPrefs({
       format: 'hpgl', materialId: '', baud: 9600, flowControl: 'none', lastPort: '', profileId: '',
       baudManual: true, autoConnect: false,
-      opts: { ...defaultPlotterOptions, placement: 'page', materialWidthUnits: 610, copies: 4, copyGapUnits: 12, initialize: false },
+      opts: { ...defaultPlotterOptions, placement: 'page', materialWidthUnits: 610, copies: 4, copyGapUnits: 12, rows: 3, rowGapUnits: 8, initialize: false },
     });
     const loaded = loadPlotterPrefs();
-    expect(loaded.opts).toMatchObject({ placement: 'page', materialWidthUnits: 610, copies: 4, copyGapUnits: 12, initialize: false });
+    expect(loaded.opts).toMatchObject({ placement: 'page', materialWidthUnits: 610, copies: 4, copyGapUnits: 12, rows: 3, rowGapUnits: 8, initialize: false });
     expect(loaded).toMatchObject({ baudManual: true, autoConnect: false });
     savePlotterPrefs({
       format: 'hpgl', materialId: '', baud: 9600, flowControl: 'none', lastPort: '', profileId: '',
-      opts: { ...defaultPlotterOptions, placement: 'nonsense' as 'page', copies: -3, copyGapUnits: Number.NaN },
+      opts: { ...defaultPlotterOptions, placement: 'nonsense' as 'page', copies: -3, copyGapUnits: Number.NaN, rows: -2, rowGapUnits: Number.NaN },
     });
-    expect(loadPlotterPrefs().opts).toMatchObject({ placement: 'job', copies: 1, copyGapUnits: 5 });
+    expect(loadPlotterPrefs().opts).toMatchObject({ placement: 'job', copies: 1, copyGapUnits: 5, rows: 1, rowGapUnits: 5 });
   });
 
   it('a prefs blob from before 0.21 (no placement field) reads as the new default', () => {

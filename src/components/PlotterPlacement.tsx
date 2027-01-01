@@ -1,9 +1,10 @@
 /**
  * The placement picture — what the machine will do, drawn the way the
- * operator stands in front of it: the material, the start point (⊕) in its
+* operator stands in front of it: the material, the start point (⊕) in its
  * corner, and the job as the blade will travel it — up the sheet for a
- * bottom-left origin, down for a top-left one — copies in a row. Labels and
- * markers keep one on-screen size whatever the zoom.
+ * bottom-left origin, down for a top-left one — copies in a row, rows of
+ * them along the feed direction. Labels and markers keep one on-screen size
+ * whatever the zoom.
  *
  * The dialog's classic CutPreview shows the DESIGN (document space, the
  * cut lines over the artwork). This one shows the MACHINE's view, so the two
@@ -33,6 +34,9 @@ export interface PlotterPlacementProps {
   /** Copies in the row and the gap between them (mm). */
   copies: number;
   copyGapMm: number;
+  /** Rows along the feed direction and the gap between them (mm); one row unless told. */
+  rows?: number;
+  rowGapMm?: number;
   className?: string;
 }
 
@@ -41,13 +45,18 @@ export interface PlotterPlacementProps {
  *  still be visible, and so must the sheet a page-placed job sits on. */
 const SHEET_PAST_JOB = { fraction: 0.35, mm: 16 };
 
+/** Past this far along the material the picture warns: whether a board takes
+ *  such coordinates in one job is not known for every clone (80 000 plotter
+ *  units is beyond the 16-bit range classic HP-GL was written for). */
+const LONG_ARRAY_MM = 2000;
+
 export function PlotterPlacement({
-  paths, originBottomLeft, mirror, materialLengthMm, materialWidthMm, placement, copies, copyGapMm, className,
+  paths, originBottomLeft, mirror, materialLengthMm, materialWidthMm, placement, copies, copyGapMm, rows = 1, rowGapMm, className,
 }: PlotterPlacementProps) {
   const t = useT();
   const geo = useMemo(() => previewGeometry({
-    paths, originBottomLeft, paperHeightMm: materialLengthMm, mirror, placement, materialWidthMm, copies, copyGapMm,
-  }), [paths, originBottomLeft, materialLengthMm, mirror, placement, materialWidthMm, copies, copyGapMm]);
+    paths, originBottomLeft, paperHeightMm: materialLengthMm, mirror, placement, materialWidthMm, copies, copyGapMm, rows, rowGapMm,
+  }), [paths, originBottomLeft, materialLengthMm, mirror, placement, materialWidthMm, copies, copyGapMm, rows, rowGapMm]);
   // The SVG's own box, so that labels and markers keep one on-screen size
   // whatever the zoom: a 20 mm sticker and a 2 m banner read the same.
   const svgRef = useRef<SVGSVGElement>(null);
@@ -70,10 +79,23 @@ export function PlotterPlacement({
 
   const jobW = mb.x1 - mb.x0;
   const jobH = mb.y1 - mb.y0;
-  // Drawn copies — the picture's own limit; the flag below (geo.outside) counts them all.
+  // Drawn copies — the picture's own limit (geo.outside counts them all):
+  // the array in job order, the first copy left out (it is the job itself).
   const n = Math.min(50, geo.copies);
+  const m = Math.min(50, geo.rows);
   // The generator's own pitch (plotter.ts replicateJob): the job's far edge plus the gap — not the job's width, which would tighten a page-placed row.
   const pitch = mb.x1 + Math.max(0, copyGapMm);
+  const pitchY = mb.y1 + Math.max(0, rowGapMm ?? copyGapMm);
+  const offsets: Array<[number, number]> = [];
+  for (let r = 0; r < m; r++) {
+    for (let c = 0; c < n; c++) {
+      if (r === 0 && c === 0) continue;
+      if (offsets.length >= 50) break;
+      offsets.push([c * pitch, r * pitchY]);
+    }
+  }
+  // The far edge of the whole array along the feed direction.
+  const farY = mb.y1 + (geo.rows - 1) * pitchY;
   const rowW = mb.x1 + (n - 1) * pitch - mb.x0;
   const outsideCount = geo.outside.reduce((acc, flag) => acc + (flag ? 1 : 0), 0);
 
@@ -83,7 +105,7 @@ export function PlotterPlacement({
   // unless a known material is narrower than that.
   const matW = materialWidthMm !== null && materialWidthMm > 0 ? materialWidthMm : null;
   const matH = materialLengthMm > 0 ? materialLengthMm : jobH;
-  const shownH = Math.min(matH, Math.max(mb.y1 * (1 + SHEET_PAST_JOB.fraction) + SHEET_PAST_JOB.mm, 36));
+  const shownH = Math.min(matH, Math.max(farY * (1 + SHEET_PAST_JOB.fraction) + SHEET_PAST_JOB.mm, 36));
   const cutH = matH > shownH + 0.5;
 
   // Screen space: machine (0,0) is the origin. A bottom-left origin has the
@@ -93,7 +115,7 @@ export function PlotterPlacement({
   // job's far edge (machine Y = mb.y1), whatever its distance from the origin.
   const dirY = originBottomLeft ? -1 : 1;
   const sy = (machineY: number): number => dirY * machineY;
-  const span = Math.max(shownH, mb.y1);
+  const span = Math.max(shownH, farY);
 
   // The viewBox takes the box's aspect ratio, so the sheet fills the picture
   // instead of a small drawing in the middle of it; the margin is a fixed
@@ -116,8 +138,8 @@ export function PlotterPlacement({
   const cutW = matW !== null && matW > shownW + 0.5;
 
   const bladePaths = geo.ghostPaths ?? paths;
-  const pts = (p: CutPath, dx = 0): string => p.points
-    .map(([x, y]) => `${(geo.toMachineX(x) + dx).toFixed(2)},${sy(geo.toMachineY(y)).toFixed(2)}`)
+  const pts = (p: CutPath, dx = 0, dy = 0): string => p.points
+    .map(([x, y]) => `${(geo.toMachineX(x) + dx).toFixed(2)},${sy(geo.toMachineY(y) + dy).toFixed(2)}`)
     .join(' ');
   // Whole sentences, not glued words: Chinese word order is not English's.
   const note = placement === 'job'
@@ -126,10 +148,10 @@ export function PlotterPlacement({
         ? t('The page’s bottom-left corner is here — the design cuts where it sits on the page')
         : t('The page’s top-left corner is here — the design cuts where it sits on the page'));
   // Job size, outside the job, kept clear of the Y label when the job is narrow.
-  const sizeLabel = `${Math.round(jobW)} × ${Math.round(jobH)} mm${n > 1 ? ` · ${n} ×` : ''}`;
+  const sizeLabel = `${Math.round(jobW)} × ${Math.round(jobH)} mm${n > 1 || geo.rows > 1 ? ` · ${geo.copies} × ${geo.rows}` : ''}`;
   const labelX = Math.max(mb.x0 + jobW / 2, (6 + sizeLabel.length * 3.1) / scale);
   // Above the job's far edge for a bottom-left origin, below it for a top-left one — away from the start point either way.
-  const sizeY = originBottomLeft ? sy(mb.y1) - px(9) : sy(mb.y1) + px(15);
+  const sizeY = originBottomLeft ? sy(farY) - px(9) : sy(farY) + px(15);
 
   return (
     <div className={`flex min-h-0 flex-col ${className ?? ''}`}>
@@ -166,13 +188,13 @@ export function PlotterPlacement({
         {cutH && (
           <text x={shownW / 2} y={sy(shownH)} fontSize={px(12)} fill="var(--muted)" textAnchor="middle" dominantBaseline="middle">⋯</text>
         )}
-        {/* Copies 2..N: faint outlines to the right, same pitch as the output. */}
-        {n > 1 && bladePaths.map(p => (
+        {/* Copies 2..N, rows 2..M: faint outlines at the output's own pitches. */}
+        {offsets.length > 0 && bladePaths.map(p => (
           <g key={`copies-${p.id}`} opacity={0.3}>
-            {Array.from({ length: n - 1 }, (_, k) => (
+            {offsets.map(([dx, dy], k) => (
               <polyline
                 key={k}
-                points={pts(p, (k + 1) * pitch)}
+                points={pts(p, dx, dy)}
                 fill="none"
                 stroke="#ff2e9a"
                 strokeWidth={1}
@@ -235,6 +257,11 @@ export function PlotterPlacement({
         {mirror && <span className="text-warning">{t('Mirrored: the machine cuts a left-right flipped copy.')}</span>}
         {outsideCount > 0 && (
           <span className="text-danger" role="alert">{outsideCount} {t(outsideCount === 1 ? 'path outside the material' : 'paths outside the material')}</span>
+        )}
+        {geo.rows > 1 && farY > LONG_ARRAY_MM && (
+          <span className="text-warning" data-testid="plotter-placement-long">
+            {t('The array runs {a} mm along the material — whether a board takes that much in one job differs; if the cutter stops, send fewer rows at a time.').replace('{a}', String(Math.round(farY)))}
+          </span>
         )}
       </div>
     </div>

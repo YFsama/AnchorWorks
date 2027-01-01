@@ -340,6 +340,30 @@ describe('PlotterDialog weed check panel', () => {
 });
 
 describe('PlotterDialog estimate accuracy', () => {
+  it('the estimate counts the whole array — copies × rows and the travel between them, not one copy', () => {
+    // One closed 100 × 60 mm ring (320 mm of cut) at 600 mm/min = 32 s a copy.
+    const job = [rectPath('rect', '#ff0000', 10, 10, 100, 60)];
+    useEditor.setState({ cutPaths: job });
+    seedPrefs({ feedRate: 600, travelRate: 600, copies: 1, rows: 1 });
+    const one = summarySeconds(mountDialog('output'));
+    expect(one).toBeGreaterThanOrEqual(32);
+    expect(one).toBeLessThanOrEqual(34);
+
+    // Four across: 4 × 32 s of cut + three pen-up hops of 105 mm (the ring's
+    // far edge plus the 5 mm gap) at 10 mm/s ≈ 160 s.
+    seedPrefs({ feedRate: 600, travelRate: 600, copies: 4, rows: 1, copyGapUnits: 5 });
+    const four = summarySeconds(mountDialog('output'));
+    expect(four).toBeGreaterThan(one * 4);
+    expect(four).toBeLessThan(one * 4 + 36);
+
+    // Two rows of two: 128 s of cut + a 105 mm hop + the climb to the second row.
+    seedPrefs({ feedRate: 600, travelRate: 600, copies: 2, rows: 2, copyGapUnits: 5, rowGapUnits: 5 });
+    const grid = summarySeconds(mountDialog('output'));
+    // (2 × 65 + 105 ≈ the same travel as the row, give or take the order the optimiser picks)
+    expect(grid).toBeGreaterThan(one * 4);
+    expect(grid).toBeLessThan(one * 4 + 40);
+  });
+
   it('overcut + blade offset add their real seconds without changing the path count', () => {
     // One closed 100 × 60 mm ring (320 mm of cut). Slow the feed to 10 mm/min
     // so the drag-knife time sinks are visible after formatDuration rounds.
@@ -349,9 +373,11 @@ describe('PlotterDialog estimate accuracy', () => {
     useEditor.setState({ cutPaths: job });
     const baseline = mountDialog('output');
     const baselineSeconds = summarySeconds(baseline);
-    // 320 mm cut + ~14 mm travel at 10 mm/min + 0.15 s overhead ≈ 2005 s.
-    expect(baselineSeconds).toBeGreaterThan(1990);
-    expect(baselineSeconds).toBeLessThan(2020);
+    // 320 mm cut at 10 mm/min + 0.15 s overhead ≈ 1920 s, and no travel: under
+    // job placement (the default) the ring's corner is the origin, where the
+    // blade starts — the estimate follows the shipped job's placement.
+    expect(baselineSeconds).toBeGreaterThan(1905);
+    expect(baselineSeconds).toBeLessThan(1935);
 
     seedPrefs({ feedRate: 10, travelRate: 10, overcutMm: 0.5, bladeOffsetMm: 0.25 });
     const adjusted = mountDialog('output');
