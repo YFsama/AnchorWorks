@@ -6,7 +6,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [0.21.0] — 2026-12-30
+## [0.22.0] — 2027-01-01
 
 ### Added — a cutter that is honest about being connected, and a main line that starts where the blade is
 - **The Cutting tab** — the Send to Plotter dialog now opens on the main line
@@ -24,7 +24,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
     / two cancelling grbl jogs). *Yes, it moved* turns the bar green;
   * connected (green) only once the machine answered the working-area query
     or the operator saw the head move — never merely because the OS opened
-    the port. Before 0.21 the bar went green on the port alone, which on a
+    the port. Before 0.22 the bar went green on the port alone, which on a
     clone at the wrong baud was a lie.
 - **One-click connect** (`plotterConnect.ts` / `plotterConnectSession.ts`):
   the port is picked by trust — the one that worked last time, else a port
@@ -200,6 +200,225 @@ project adheres to [Semantic Versioning](https://semver.org/).
   coordinates — the worst case being a head that moves out and never comes
   back, putting the next job 3 mm off. It goes to the origin the operator
   set (where the head is), out 3 mm and back.
+## [0.21.1] — 2027-01-01
+
+### Fixed — desktop upgraders kept seeing the old UI
+
+- **The desktop shell no longer registers the PWA service worker**
+  (`src/main.tsx` — browser builds only). Up to 0.21.0 the desktop bundle
+  registered it too, and a service worker outlives an app upgrade: WebView2
+  keeps it in its profile, where it goes on serving the previous version's
+  precached shell. That is why a 0.21.0 installed over an older version
+  started with the old UI and no printer tools, while a fresh profile (and
+  the web app) showed everything.
+- **Stale worker leftovers are removed on startup**
+  (`purge_stale_webview_caches` in `src-tauri/src/lib.rs`, Windows): a plugin
+  hook registered right after the single-instance plugin — so it runs only in
+  the primary instance and before any webview exists — deletes
+  `Service Worker` under
+  `%LOCALAPPDATA%\ai.rbq.anchorworks\EBWebView\Default` on every launch, and
+  `Cache` / `Code Cache` when the app version changed. `Local Storage` and
+  `IndexedDB` (settings, autosave, the printer readings) are never touched.
+- **Build id everywhere a version is shown**: the About dialog, the debug
+  panel, the print diagnostics report and the error report carry the git
+  short hash the bundle was built from (`0.21.1 (d95d511)`, `+` when the tree
+  was dirty). Two bundles can share a version number — the 0.21.0 installer
+  built from the plotter worktree does not contain the printer tools — and
+  this tells them apart. `src/lib/buildInfo.ts`.
+
+### Changed — printer status tool
+
+- **Opens on the default printer.** With nothing picked yet, the chip and the
+  dialog focus the Windows default paper queue (document printers such as
+  Print to PDF / OneNote / fax yield to paper queues), else the first paper
+  queue, and only on a machine without printers the virtual demo queue. A
+  queue that was removed gives way to the default as well. The focused queue
+  is remembered for the next start (`defaultFocusPrinter`,
+  `WatchedPoll.focus` in `src/lib/printerStatus.ts`).
+- **The dialog's printer strip wraps** instead of scrolling sideways, so
+  every installed queue stays visible at once.
+- **Self-test wording:** jobs waiting behind an offline or paused queue are
+  reported as *"N jobs waiting — the queue is Offline."* (fail) rather than
+  "all moving".
+- **No double warning:** an offline queue explains its own silence, so
+  `diagnose()` no longer adds "no reply" on top of the offline issue.
+- The chip polls through one sequence-guarded request — a pick's immediate
+  re-read can no longer be overtaken by the timer's older result.
+
+## [0.21.0] — 2026-12-31
+
+### Added — printer status tool (2026-12)
+
+- **Printer status** (Production ▸ Printer status…, the top bar's More…
+  menu, the command palette): the printer's own dashboard in four tabs —
+  *Status* (ink per tank, maintenance box, page counters, model / serial /
+  firmware from the Epson ST2 block, plus the Windows queue state for any
+  printer), *Errors & fixes* (live diagnosis with cause, step-by-step
+  handling and a jump to the matching tool; an error-code lookup that takes
+  what the panel shows — `0x97`, `E-01`, `000031`, a Windows error number
+  or a light pattern), *Reset tools* (waste-ink counters read / temporary
+  reset / factory reset, EEPROM backup and restore, statistics, head
+  cleaning, nozzle check — the Epson maintenance functions, reached from the
+  error they fix, every reset double-confirmed) and *Print debug* (print
+  environment, a self-test over queue list / flags / bidirectional support /
+  raw-channel round-trip / status query / queue, five test pages through the
+  Print dialog's own pipeline, Windows queue management, a raw hex console
+  and a diagnostics export). `src/components/PrinterStatusDialog.tsx`,
+  `src/lib/printerStatus.ts`, `src/lib/printDebug.ts`.
+- **Error-code knowledge base** (`src/lib/printerErrors.ts`): Epson panel
+  codes (E-01 … E-12, W-01 / W-11 / W-14, 0x97 / 0x69 / 0xEA / 0xE1 …
+  0xE9, 0x40 / 0x50 / 0x52 / 0x9A / 0x9B, six-digit codes), light patterns,
+  ST2 error / warning ids, Windows `PRINTER_STATUS_*` / `JOB_STATUS_*`
+  flags and spooler error numbers — each with a named source (Epson
+  manual, repair community / service documentation, Windows SDK). `diagnose()`
+  merges the ST2 block, the spooler words, the queue jobs and the waste
+  readings into one severity-sorted issue list and a health verdict.
+- **Status-bar printer chip** (`src/components/PrinterStatusChip.tsx`):
+  health dot, mini ink bars and an alert count from the shared snapshot; the
+  popover lists ink and the top issues with a *Fix…* jump. Polls the Windows
+  queues every 15 s while the page is visible and never sends a job.
+- **Several printers at once**: a printer strip under the dialog's picker
+  and a *Printers* section in the chip's popover carry one card per installed
+  queue — health dot, name, Windows status word, alert count and the ink
+  bars read so far — and a click moves the whole tool to that printer (the
+  chip saves the pick for the dialog). The chip's dot is the worst health of
+  every queue and its badge the alerts summed across them (`+N` counts the
+  other queues); nothing picked yet means the first queue is the focus. Every
+  printer keeps its own snapshot, cache entry and (virtual) simulator; the
+  dialog reads the other queues in the background — spooler tier for real
+  ones, the free protocol tier for virtual ones — and the chip's first poll
+  after a cold start merges onto the cached reading instead of wiping its
+  ink and warnings. `buildPrinterOverview`, `pollWatchedSpoolerTier`,
+  `worstHealth` in `src/lib/printerStatus.ts`.
+- **Windows spooler diagnostics** (desktop app): a Rust `printer_status`
+  module reads `GetPrinter` level 2 (status / attribute words, job count),
+  `EnumJobs` level 1 (document, data type, status, pages, submitted time),
+  cancels or clears jobs and resumes / takes a queue online —
+  `src-tauri/src/printer_status.rs` → `src/lib/printerStatus.ts`.
+- **Virtual printer** (`src/lib/printerSimulator.ts`): a built-in Epson
+  EcoTank that answers the real protocol layer (ST2 status block, identity,
+  firmware, `||` EEPROM reads and writes, `rw` temporary reset) and emulates
+  the Windows queue, with eleven switchable scenarios (healthy, ink low, ink
+  out, waste ink pad overflow, paper jam, cover open, printing, queue paused,
+  offline, *Use Printer Offline* ticked, stuck job). First queue in the
+  picker; the browser and Electron builds demonstrate every diagnosis with
+  it. A second virtual queue (*Virtual printer 2 (demo)*, own simulator and
+  serial) starts low on ink, so the multi-printer views have something to
+  show in every shell. `epsonMaint.ts` gained a `virtual` transport.
+- **Print self-test and test pages** (`src/lib/printDebug.ts`): the
+  plotter-diagnostics step list for printing, with silence reported as info;
+  nozzle check, head alignment, colour bars, true-size ruler and
+  registration-mark pages built as mm-unit SVG payloads for
+  `printHtmlDocument`. The Debug panel's diagnostics blob carries the last
+  printer snapshot.
+- Full Chinese translation of the tool: 540+ dictionary entries, guarded by
+  `printerStatusI18n.test.ts` (every key the tool renders) and the
+  knowledge-base completeness test in `printerErrors.test.ts`.
+- Tests: `printerSimulator`, `printerStatus`, `printerErrors`, `printDebug`
+  (vitest), the dialog and the status-bar chip in jsdom
+  (`PrinterStatusDialog.test.tsx`, `PrinterStatusChip.test.tsx`), the Chinese
+  coverage guard, and `tests/e2e/printer-status.spec.ts` end to end on the
+  built app (menu entry, virtual printer read, scenario re-diagnosis, code
+  lookup, double-confirmed resets, print debug tab, status-bar chip, two
+  printers at once). Help Center topic *Printer status*.
+- Verified: `tsc`, ESLint, vitest (195 files) and `cargo test --lib
+  printer_status` (4) green; the seven-step Playwright spec on the production
+  build; every tab, the strip and the chip popover checked by eye in English
+  and Chinese. **Not verified on hardware**: no real Epson was queried while
+  the tool was built — the protocol tier is the maintenance dialog's existing
+  transport and the Windows queue reads share the `printers.rs` enumeration;
+  the knowledge base is documentation-sourced, so confirm a code against the
+  printer's own manual before acting on it.
+
+### Added — printer management and print-then-cut (2026-12)
+
+- **Printer manager** (Production ▸ Printer manager…, the top bar's More…
+  menu, the command palette): one saved card per physical printer — the OS
+  print queue it drives, its unprintable margins (class presets + per side),
+  sheet or roll media with one-click roll widths (24 … 1520 mm) and any odd
+  page size, the page / scaling / prep the Print dialog starts from for it,
+  the registration-mark style its cutter reads, the cutter its printed sheets
+  go to, Print then cut on by default, and notes. `Print…` saves and opens
+  the Print dialog on the card. `src/lib/printerProfiles.ts`,
+  `src/components/PrinterManagerDialog.tsx`; cards and the dialog's settings
+  persist in local storage (`vector.printer.profiles`, `vector.printer.prefs`).
+- **Print queue tab**: every print from the Print dialog is logged —
+  printer, page, prep, and for print-then-cut the marks and cut paths the
+  sheet was printed with (`src/lib/printJobs.ts`). A sheet that still owes a
+  cut goes to the plotter from here; Print again reopens the Print dialog on
+  that job's settings; Skip cut / Remove job / Clear log.
+- **System print queues in the desktop app**: a Rust `printers_list` command
+  enumerates the queues with their status (WinSpool on Windows — default,
+  offline, out of paper, jam, paused, printing; CUPS `lpstat` elsewhere),
+  `src-tauri/src/printers.rs` → `src/lib/systemPrinters.ts`. The Print
+  dialog's printer picker lists them with their status and a refresh; the
+  Epson maintenance dialog uses the same list.
+- **The Print dialog follows the printer**: picking a card applies its
+  defaults and adds its page sizes to the picker; a hardware-margin warning
+  (and a red band in the preview) shows while the content or a registration
+  mark would fall inside the printer's unprintable band; `Manage…` hands over
+  to the Printer manager. Settings persist across opens and per printer.
+- **Print then cut**: a switch in the Print dialog turns the registration
+  marks on in the picked printer's style (Graphtec ARMS by default) plus the
+  scale-check block, counts the cut paths queued with the sheet, and reports
+  the Graphtec ARMS rules — marks ≥ 50 mm from the sheet edge, mark rectangle
+  ≥ 60 × 60 mm — with a one-click `Set 50 mm mark margin`. Print logs the
+  sheet with its placement, marks and cut paths, and the toast offers *Send
+  to the plotter*. The plotter dialog then lines up on THAT sheet: its cut
+  paths stand in for the canvas ones, re-based on the printed marks (origin =
+  lower-left mark, one mark-rectangle height up) and the ARMS block carries
+  the printed rectangle; the dialect is never switched for the operator.
+  Sending the job marks the sheet as cut in the queue.
+  `src/lib/printCutHandoff.ts`, `PlotterDialog.tsx` (`data-print-sheet` cards,
+  also for the next sheet waiting when nothing was requested).
+- **Print page geometry**: `src/lib/printPage.ts` (page sizes, orientation,
+  `PrintOptions`) and `src/lib/printLayout.ts` (sheet / box / art in sheet
+  mm) — the one layout the page SVG (`renderPrintPageSvg`), the preview and
+  the cut hand-off share; `printCanvas` returns what it placed.
+- Tests: `printLayout`, `printCutHandoff`, `printerProfiles`, `printJobs`,
+  `systemPrinters`, `printCanvas`, `io` (viewBox pin) unit suites;
+  `PrintDialog.printer` (15), `PrinterManagerDialog` (12),
+  `PlotterDialog.printSheet` (4) component suites; e2e `print-layout.spec`
+  (the preview and the print iframe measured in pixels for fit / actual /
+  fill / Press prep) and `printer-manager.spec` (card → Print dialog →
+  print-then-cut → plotter → queue); `printers.rs` 9 Rust tests incl. a live
+  Windows enumeration.
+
+### Fixed
+
+- **Printing and exporting followed the zoom, not the document.** `exportSVG()`
+  took fabric's default `svgViewportTransformation`, so the SVG viewBox was
+  the current zoom/pan viewport: a zoomed-in canvas printed (and exported —
+  SVG, PDF, plotter canvas mode, separations) as a cropped, magnified view of
+  itself, and the Print preview's `toDataURL()` snapshot did the same. Both
+  now export the document (viewBox pinned to the canvas size; identity
+  viewport for the preview snapshot). Found by the new pixel-measured e2e.
+- **Print scaling**: with Print Prep on the artwork printed unscaled (1 px =
+  1 mm) and cropped to the trim box; 'Fill page' never cropped (CSS
+  `object-fit` does not reach an inline SVG); 'Actual size' was scaled like
+  'Fit'; a barcode band alone did not count as prep. The page SVG now places
+  the artwork in a nested `<svg x y width height viewBox>` with an explicit
+  clipping box, from `printLayout`.
+- 'Actual size' is a true 1:1 at 96 px to the inch and clips at the margin box;
+  'Fill page' crops at it — both used to behave like 'Fit' (documented
+  behaviour, now real). The Help Center "Page sizes" topic describes the
+  picker as it is (A4 / A3 / Letter / Legal plus per-printer sizes).
+- The Print dialog read its "offer the plotter after printing" setting under
+  a mistyped key (always on); `recordPrintJob` keeps the log newest-first
+  when the clock steps back between two prints.
+
+### Verified
+
+- Every suite and spec above green on this change's files (ESLint and `tsc`
+  clean for them); e2e on the production build: 44 print / plotter / sticker /
+  dialog specs (37 existing + 7 new) pass.
+- Windows queue enumeration run live on one Windows 11 machine (8 queues,
+  including offline USB printers). The macOS / Linux CUPS path is covered by
+  parser unit tests only.
+- **Not verified on hardware**: the ARMS origin convention (origin = the
+  lower-left mark, TB24 carrying the printed rectangle) follows
+  open-graphtec-server and the unit tests, and has not been run against a
+  real Graphtec; the Data-Link hand-off remains as open as in 0.20.0.
 
 ## [0.20.0] — 2026-11-27
 

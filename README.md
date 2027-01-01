@@ -25,11 +25,11 @@ Pre-built installers for every release are on the [Releases page](https://github
 
 | OS | File | First-launch note |
 |---|---|---|
-| **macOS (universal)** | `Anchorworks_0.21.0_universal.dmg` | The build is **not Apple-signed yet** — Gatekeeper will refuse to open it on double-click and show "cannot be opened because Apple cannot verify the developer". **Workaround**: right-click the `.app` → **Open** → confirm in the dialog. macOS remembers your choice and stops asking. We'll ship a notarized build once we have an Apple Developer cert. |
-| **Windows x64** | `Anchorworks_0.21.0_x64-setup.exe` (NSIS) or `.msi` | The `.exe` is **not Authenticode-signed yet** — SmartScreen will show "Windows protected your PC". **Workaround**: click **More info** → **Run anyway**. Future builds with an OV/EV code-signing cert will skip this entirely. |
-| **Linux (Debian / Ubuntu)** | `Anchorworks_0.21.0_amd64.deb` | `sudo apt install ./Anchorworks_0.21.0_amd64.deb` (apt resolves the WebKitGTK + GTK deps automatically). |
-| **Linux (Fedora / RHEL)** | `Anchorworks-0.21.0-1.x86_64.rpm` | `sudo dnf install ./Anchorworks-0.21.0-1.x86_64.rpm` |
-| **Linux (any)** | `Anchorworks_0.21.0_amd64.AppImage` | `chmod +x` and run directly. Self-contained — no install needed. |
+| **macOS (universal)** | `Anchorworks_0.21.1_universal.dmg` | The build is **not Apple-signed yet** — Gatekeeper will refuse to open it on double-click and show "cannot be opened because Apple cannot verify the developer". **Workaround**: right-click the `.app` → **Open** → confirm in the dialog. macOS remembers your choice and stops asking. We'll ship a notarized build once we have an Apple Developer cert. |
+| **Windows x64** | `Anchorworks_0.21.1_x64-setup.exe` (NSIS) or `.msi` | The `.exe` is **not Authenticode-signed yet** — SmartScreen will show "Windows protected your PC". **Workaround**: click **More info** → **Run anyway**. Future builds with an OV/EV code-signing cert will skip this entirely. |
+| **Linux (Debian / Ubuntu)** | `Anchorworks_0.21.1_amd64.deb` | `sudo apt install ./Anchorworks_0.21.1_amd64.deb` (apt resolves the WebKitGTK + GTK deps automatically). |
+| **Linux (Fedora / RHEL)** | `Anchorworks-0.21.1-1.x86_64.rpm` | `sudo dnf install ./Anchorworks-0.21.1-1.x86_64.rpm` |
+| **Linux (any)** | `Anchorworks_0.21.1_amd64.AppImage` | `chmod +x` and run directly. Self-contained — no install needed. |
 
 > **Don't want to install?** The PWA path above is fully offline-capable after first visit and gets every Tauri feature *except* native file dialogs / serial port direct access. For most users the PWA install is the better path.
 
@@ -97,6 +97,9 @@ Both native shells remember your window size, position, and maximised state acro
 - Searchable A4 / A3 / Letter / Legal page-size picker with dimensions, live match counts, live keyboard-browsable Proof / Office / Photo fill / True size print job presets with screen-reader review status for page, orientation, scaling, and margin, Use First / Clear search actions with screen-reader action review status, empty-result Clear search recovery, and Enter-to-use, ArrowDown-to-first-page-size focus, arrow-key page-size browsing with screen-reader review status, and Clear/Esc clearing, keyboard-switchable Portrait / Landscape plus Fit / Actual / Fill segmented buttons, final Ready to print summary plus keyboard-browsable Cancel / Reset / PDF / Print output actions, Margin in mm
 - **Vendor registration marks for print & cut**: the Print Prep section styles the marks per cutter family — Generic press targets, **Graphtec ARMS** Type-2 squares (20 mm arms / 0.7 mm stroke), **Silhouette** Ls (10 mm / 0.25 mm), **Roland** Ls (25 mm / 0.5 mm) — with arm/stroke overrides, a printable **50 × 9 mm scale-check block** (catch the #1 print&cut failure: accidental page scaling) and a print-at-100% warning; the page margin and preview grow to fit the mark geometry
 - Opens hidden iframe with @page CSS sized to selected paper
+- **Printer manager** (Production ▸ Printer manager…, the top bar's More… menu, the command palette): one saved card per physical printer — its print queue (the desktop app lists the system queues with their status), unprintable margins with class presets, sheet or roll media with one-click roll widths and custom page sizes that join the Print dialog's picker, the page / scaling / prep the dialog starts from for that printer, the registration-mark style its cutter reads and the cutter its printed sheets go to. The Print dialog follows the picked card and warns (with a red band in the preview) when content or a mark would fall inside the printer's unprintable band. A **Print queue** tab logs every print with its settings and, for print-then-cut, the marks and cut paths the sheet was printed with
+- **Print then cut**: one switch in the Print dialog turns the registration marks on in the printer's style (Graphtec ARMS by default) plus the scale-check block, queues the canvas's cut paths with the sheet, and reports the Graphtec ARMS rules (marks ≥ 50 mm from the sheet edge, mark rectangle ≥ 60 × 60 mm) with a one-click margin fix. After printing, the toast hands the sheet to *Send to Plotter*, which lines up on that sheet's marks — origin at the lower-left mark, the ARMS block carrying the printed rectangle — and marks it as cut once the job is sent (the ARMS origin convention is unit-tested, not yet validated on a Graphtec)
+- **Printer status** (Production ▸ Printer status…, the top bar's More… menu, the command palette; mirrored by a status-bar chip): the printer's own dashboard. *Status* reads the Epson status block over the existing protocol layer — ink per tank, maintenance box, page counters, model / serial / firmware — plus the Windows queue state for any printer. *Errors & fixes* turns what the printer reports into a live diagnosis (cause, step-by-step handling, a button that jumps to the matching tool) and looks up any code by what the panel shows — `0x97`, `E-01`, `000031`, a Windows error number or a light pattern — against a sourced knowledge base (Epson manuals, repair community, Windows SDK), so the lookup works even when the printer answers nothing. *Reset tools* exposes the waste-ink counters (read, temporary reset, factory reset), EEPROM backup / restore, statistics, head cleaning and nozzle check with double confirmation. *Print debug* lists the print environment, runs a self-test (queue list and flags, bidirectional support, raw-channel round-trip with latency, status query, queue), prints test pages (nozzle check, head alignment, colour bars, true-size ruler, registration marks) through the same pipeline as the Print dialog, manages the Windows queue and offers a raw hex console with a diagnostics export. A built-in **virtual printer** with switchable scenarios (ink low, waste ink pad overflow, paper jam, offline, stuck job…) demonstrates every diagnosis in the browser and Electron builds, where the protocol layer is unavailable. **Several printers**: a strip under the picker and the chip's popover carry a card per installed queue (health, status, alerts, ink so far) and a click moves the whole tool to that printer; the chip's dot is the worst health of every queue and its badge the alerts summed across them
 - Tile Print (N×M sheets, `Ctrl+Alt+P`, also on the top output toolbar) for large artwork with the same searchable page-size picker, dimensions, match counts, keyboard-browsable Use First / Clear search actions, empty-result Clear search recovery, and Enter-to-use, ArrowDown-to-first-page-size focus, arrow-key page-size browsing with screen-reader review status, keyboard-switchable source buttons for Auto / Selected / Visible / Canvas artwork with unavailable-source fallback, keyboard-switchable orientation, Proof / Poster / Banner job presets with screen-reader review status that apply grid, overlap, and margin together, an Auto Grid / 1×1 proof / fixed-grid preset toolbar with Left / Right / Home / End browsing and review status, grid presets plus overlap/margin presets with screen-reader review status, source/page/margin/printable/assembled-size summary, printable-area preview guides with overlap/printable legend, final Ready to tile print confirmation, keyboard-browsable Cancel / Reset / Print output actions, Reset restoring A4 portrait 1×1 proof tiling with 0 mm overlap, 5 mm margin, Auto source, and cleared search, and Clear/Esc clearing
 
 **Productivity surfaces**
@@ -227,9 +230,9 @@ docker run --rm \
 ```
 
 Output (`out/`):
-- `Anchorworks_0.20.0_amd64.deb` (8.8 MB) + `.sig` — Debian / Ubuntu
-- `Anchorworks-0.20.0-1.x86_64.rpm` (8.8 MB) + `.sig` — Fedora / RHEL / openSUSE
-- `Anchorworks_0.20.0_amd64.AppImage` (87.9 MB) + `.sig` — distro-agnostic
+- `Anchorworks_0.21.1_amd64.deb` (8.9 MB) + `.sig` — Debian / Ubuntu
+- `Anchorworks-0.21.1-1.x86_64.rpm` (8.9 MB) + `.sig` — Fedora / RHEL / openSUSE
+- `Anchorworks_0.21.1_amd64.AppImage` (88.0 MB) + `.sig` — distro-agnostic
 - `latest.json` — updater manifest the in-app plugin polls
 
 Signing keys live in `.tauri/` (gitignored; only `.pub` is committed). Generate yours via:
@@ -258,8 +261,8 @@ docker run --rm \
 ```
 
 Output (`out-win/`):
-- `Anchorworks_0.20.0_x64-setup.exe` (~5.6 MB) — NSIS installer
-- `Anchorworks_0.20.0_x64-setup.exe.sig` — updater-side minisign
+- `Anchorworks_0.21.1_x64-setup.exe` (~5.6 MB) — NSIS installer
+- `Anchorworks_0.21.1_x64-setup.exe.sig` — updater-side minisign
 - `anchorworks.exe` (~17 MB) — portable PE32+ binary
 - `latest-windows.json` — updater manifest for Windows
 

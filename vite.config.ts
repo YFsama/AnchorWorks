@@ -2,12 +2,27 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 // Read package.json for the app version (injected via define below).
 const pkg = JSON.parse(
   readFileSync(fileURLToPath(new URL('./package.json', import.meta.url)), 'utf-8')
 ) as { version: string }
+
+// Which commit a bundle was built from (a `+` marks uncommitted changes on
+// top of it). Two branches can carry the same version number — a local
+// 0.21.0 from a feature branch and the released 0.21.0, say — and this is
+// what tells them apart in About and the Debug panel. Empty outside a git
+// checkout (the tarball build), where nothing is shown.
+const buildId = (() => {
+  try {
+    const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim()
+    return git('rev-parse', '--short', 'HEAD') + (git('status', '--porcelain', '--untracked-files=no') ? '+' : '')
+  } catch {
+    return ''
+  }
+})()
 
 // Manual chunk grouping — keep heavy vendor libs out of the main entry chunk
 // so the initial parse cost stays small.
@@ -195,6 +210,7 @@ export default defineConfig({
   ],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_BUILD__: JSON.stringify(buildId),
   },
   build: {
     rollupOptions: { output: { manualChunks } },

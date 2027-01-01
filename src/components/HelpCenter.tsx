@@ -1456,18 +1456,155 @@ function buildTopics(t: (k: string) => string): Topic[] {
       body: () => (
         <>
           <P>
-            The Print dialog (<Kbd>Ctrl</Kbd><Kbd>P</Kbd>) supports standard ISO and
-            US page sizes — A3 / A4 / A5, Letter, Legal, Tabloid — plus a free-form
-            <em> Custom </em>option where you enter width and height in mm. Pick
-            <em> Orientation </em>(Portrait or Landscape) and Anchorworks rotates
-            the page underneath your canvas accordingly.
+            The Print dialog (<Kbd>Ctrl</Kbd><Kbd>P</Kbd>) prints on A4, A3, Letter or
+            Legal — and on any page size a saved printer brings with it (roll widths
+            and odd sheet sizes; see <em>Printer manager</em>). Pick{' '}
+            <em>Orientation</em> (Portrait or Landscape) and <em>Margin</em>; the preview
+            is the sheet the printer will draw, the artwork at its exact place and scale.
           </P>
           <H>Scaling modes</H>
           <UL>
-            <li><strong>Actual size</strong> — print at 1:1, may clip if the canvas exceeds the page</li>
-            <li><strong>Fit to page</strong> — scale uniformly so the entire canvas fits on one page</li>
-            <li><strong>Fill page</strong> — scale to fill the page, cropping the longer dimension</li>
+            <li><strong>Actual size</strong> — 1:1, at the canvas scale (96 px to the inch); what leaves the margin is cut off</li>
+            <li><strong>Fit to page</strong> — scaled uniformly until the whole canvas fits inside the margins</li>
+            <li><strong>Fill page</strong> — scaled until the canvas covers the page inside the margins; what leaves it is cut off</li>
           </UL>
+          <P>
+            The dialog remembers the last settings, per printer. In the desktop app the
+            printer picker lists the print queues with their status (printing, out of
+            paper, offline); in a browser the system print dialog picks the queue.
+          </P>
+        </>
+      ),
+    },
+    {
+      id: 'printer-manager',
+      category: t('Printing'),
+      title: t('Printer manager'),
+      keywords: t('printer profile margins unprintable roll width paper size queue history cutter default settings'),
+      body: () => (
+        <>
+          <P>
+            <em>Production → Printer manager…</em> (also the top bar <em>More…</em> menu and
+            the command palette) keeps one card per physical printer, so the shop does not
+            re-type what it knows about a machine:
+          </P>
+          <UL>
+            <li><strong>System printer</strong> — the print queue it drives (a hint; the system print dialog still routes the job)</li>
+            <li><strong>Unprintable margins</strong> — the band along each sheet edge no head reaches. Measure a printed sheet; the presets are the usual numbers for a class of printer. The Print dialog warns when artwork or a registration mark would fall inside it</li>
+            <li><strong>Media and page sizes</strong> — sheet or roll; roll printers get one-click widths (24 … 1520 mm), and any size added here joins the Print dialog page list when that printer is picked</li>
+            <li><strong>Print then cut</strong> — the registration-mark style the cutter in front of it reads, the cutter its printed sheets go to, and whether Print then cut is on by default</li>
+            <li><strong>Default page</strong> — the page, orientation, scaling and prep the Print dialog starts from for this printer. <em>Use the current Print dialog settings…</em> captures them</li>
+          </UL>
+          <P>
+            <em>Print…</em> saves the card and opens the Print dialog on it. Cards live in
+            local storage together with the print settings.
+          </P>
+          <H>Print queue</H>
+          <P>
+            Every print from the Print dialog is logged with the printer, the page, the
+            prep and — for print-then-cut — the marks and cut paths the sheet was printed
+            with. A sheet that still owes a cut can be sent to the plotter from here;{' '}
+            <em>Print again</em> reopens the Print dialog with that job settings,{' '}
+            <em>Skip cut</em> takes it off the to-cut list, and <em>Clear log</em> empties it.
+            Sending the job from the plotter dialog marks the sheet as cut.
+          </P>
+        </>
+      ),
+    },
+    {
+      id: 'print-then-cut',
+      category: t('Printing'),
+      title: t('Print then cut'),
+      keywords: t('print cut registration marks arms graphtec roland silhouette sticker plotter handoff'),
+      body: () => (
+        <>
+          <P>
+            Print then cut prints a sheet with registration marks and cuts it afterwards on
+            a plotter that lines up on those marks. Anchorworks keeps the printed sheet and
+            the cut job on the same geometry, so the cut lands where the print did.
+          </P>
+          <H>The flow</H>
+          <UL>
+            <li>Put a cut contour on the canvas (a Cut Path, Make Sticker, or a cut layer)</li>
+            <li>In the Print dialog switch <strong>Print then cut</strong> on. It turns the registration marks on — in the style the picked printer calls for, Graphtec ARMS by default — plus the scale-check block, and counts the cut paths queued with the sheet</li>
+            <li>Read the ARMS notes under the switch: Graphtec reads no mark nearer than 50 mm from the sheet edge and needs a mark rectangle of at least 60 × 60 mm. <em>Set 50 mm mark margin</em> widens the margin for you</li>
+            <li>Print. The job is logged with the marks and cut paths as printed, and the toast offers <em>Send to plotter</em> (the switch under it turns the offer off)</li>
+            <li>The plotter dialog opens lined up on that sheet: its cut paths stand in for the canvas ones, the origin moves to the lower-left mark and the ARMS block carries the printed mark rectangle. Send as usual; the sheet is then marked as cut in the Printer manager queue</li>
+          </UL>
+          <P>
+            The plotter dialect is never switched for you: ARMS needs the Graphtec dialect;
+            with other marks, line the blade up on them by hand. The cut paths recorded are
+            the ones on the canvas at print time — a sheet printed before an edit is cut as
+            it was printed, not as the canvas is now.
+          </P>
+        </>
+      ),
+    },
+    {
+      id: 'printer-status',
+      category: t('Printing'),
+      title: t('Printer status'),
+      keywords: t('printer status ink levels error code reset waste ink pad maintenance box print debug self test nozzle check'),
+      body: () => (
+        <>
+          <P>
+            <em>Production → Printer status…</em> (also the top bar <em>More…</em> menu and the
+            command palette) is the printer's own dashboard: ink levels, the error it is
+            showing with the recommended handling, the reset tools and a print-debug page.
+            The status bar chip mirrors it while you work.
+          </P>
+          <H>Status</H>
+          <P>
+            Pick a queue; the tool reads the Epson status block (ST2) — ink per tank, the
+            maintenance box, the page counters, model, serial and firmware — plus the
+            Windows queue state, which works for any printer. Auto-refresh re-reads while the
+            dialog is open; the chip only reads the Windows queue and never sends a job.
+            Protocol queries are RAW jobs and show up in the Windows queue for a moment.
+          </P>
+          <H>Several printers</H>
+          <P>
+            With more than one queue installed, a strip under the picker carries a card per
+            printer — health, name, Windows status, alerts and the ink read so far — and a
+            click moves the whole tool to that printer. The chip watches every queue: its
+            dot is the worst health among them, its badge the alerts added up, and its
+            popover lists each printer to pick from. Other printers are read in the
+            background (the Windows queue only; the virtual ones fully), so nothing extra
+            is ever sent to a real printer. With nothing picked yet the tool opens on the
+            Windows default printer — paper queues before Print to PDF and the like — and
+            remembers the printer you last looked at.
+          </P>
+          <H>Errors & fixes</H>
+          <UL>
+            <li><strong>Live diagnosis</strong> — every issue on the printer with its cause, step-by-step fixes and a button that jumps to the matching tool</li>
+            <li><strong>Look up an error code</strong> — type what the panel shows: 0x97, E-01, 000031, a Windows error number, or describe the lights. Codes vary by model; confirm with the manual. Each entry names its source (Epson manual, repair community, Windows SDK)</li>
+          </UL>
+          <P>
+            The lookup needs no printer on the line — a printer in a hard error state usually
+            answers nothing at all, so typing the panel code is the path that always works.
+          </P>
+          <H>Reset tools</H>
+          <P>
+            Waste ink pad counters (read, temporary reset, factory reset), EEPROM backup and
+            restore, statistics, head cleaning and nozzle check — the same functions as{' '}
+            <em>Epson maintenance</em>, reachable from the error they fix. Resets rewrite
+            persistent counters: run them only right after servicing the pads or replacing
+            the maintenance box, and every reset asks twice.
+          </P>
+          <H>Print debug</H>
+          <UL>
+            <li><strong>Print environment</strong> — shell, print transport, window and DPI: the facts that decide where a print goes</li>
+            <li><strong>Print self-test</strong> — runtime, queue list, queue flags, bidirectional support, the raw channel round-trip with its latency, the status query and the queue; silence is info, never a failure</li>
+            <li><strong>Test pages</strong> — nozzle check, head alignment, colour bars, a true-size ruler and registration marks, sent through the same pipeline as the Print dialog (print at 100 % / Actual size)</li>
+            <li><strong>Windows queue</strong> — the jobs waiting; cancel or clear them, resume a paused queue</li>
+            <li><strong>Raw command console</strong> — hex in, the decoded reply out; <em>Export diagnostics report</em> saves everything for a bug report</li>
+          </UL>
+          <H>Virtual printer</H>
+          <P>
+            Without a printer — in a browser, in Electron, or on a machine with no Epson —
+            the first queue is a virtual EcoTank. Switch its scenario to rehearse every
+            diagnosis: ink low, waste ink pad overflow, paper jam, offline, a stuck job.
+            Nothing reaches a real queue.
+          </P>
         </>
       ),
     },

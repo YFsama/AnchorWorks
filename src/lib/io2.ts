@@ -2,7 +2,8 @@
 
 import { getCanvas, pushHistory } from './canvasEngine';
 import { exportSVG, download, saveBytesNative } from './io';
-import { prepMarkMarginMm, renderTrimMarksSVG, type PrintPrep } from './printPrep';
+import { hasPrep, prepMarkMarginMm, renderTrimMarksSVG, type PrintPrep } from './printPrep';
+import { isBuiltInPageSize, pageSizeMm, type BuiltInPageSize } from './printPage';
 import { useEditor, type CutPath } from '../store/editor';
 import { isTauri } from './runtime';
 import * as fabric from 'fabric';
@@ -32,14 +33,6 @@ export async function loadCanvasJSON(json: unknown): Promise<void> {
   c.renderAll();
   pushHistory();
 }
-
-/** Page sizes in millimeters: [width, height] in portrait orientation. */
-const PAGE_SIZES_MM: Record<'A4' | 'A3' | 'Letter' | 'Legal', [number, number]> = {
-  A4: [210, 297],
-  A3: [297, 420],
-  Letter: [216, 279],
-  Legal: [216, 356],
-};
 
 /** mm → px factor shared with the cutter pipeline (96dpi convention);
  *  CutPath points are document mm-space, the canvas SVG is px. */
@@ -82,7 +75,10 @@ interface OcgLayer {
  * silently falls back to today's unwrapped hairlines.
  */
 export async function exportPDFReal(opts?: {
-  pageSize?: 'A4' | 'A3' | 'Letter' | 'Legal';
+  /** A built-in page id, or a printer profile's page id when `pageMm` is
+   *  given too (the Print dialog passes both). */
+  pageSize?: BuiltInPageSize | string;
+  pageMm?: [number, number];
   orientation?: 'portrait' | 'landscape';
   prep?: PrintPrep;
   /** Overlay the store's cut paths as magenta hairlines in the same trim-box
@@ -98,9 +94,9 @@ export async function exportPDFReal(opts?: {
   const autoOrientation: 'portrait' | 'landscape' = cw > ch ? 'landscape' : 'portrait';
   const orientation = opts?.orientation ?? autoOrientation;
   const prep = opts?.prep;
-  const wantPrep = !!prep && (prep.cropMarks || prep.registrationMarks || prep.pageInfo || prep.bleedMm > 0 || prep.scaleCheck === true);
+  const wantPrep = hasPrep(prep);
 
-  const [pwPortrait, phPortrait] = PAGE_SIZES_MM[pageSize];
+  const [pwPortrait, phPortrait] = pageSizeMm(pageSize, opts?.pageMm);
   const trimW = orientation === 'portrait' ? pwPortrait : phPortrait;
   const trimH = orientation === 'portrait' ? phPortrait : pwPortrait;
 
@@ -122,8 +118,9 @@ export async function exportPDFReal(opts?: {
   const doc = parser.parseFromString(svgString, 'image/svg+xml');
   const svgEl = doc.documentElement;
 
-  // jsPDF accepts either a named format or [width, height] in `unit`.
-  const pdf = wantPrep
+  // jsPDF accepts either a named format or [width, height] in `unit`. A
+  // grown (prep) or profile-defined page has no name, so it goes by size.
+  const pdf = wantPrep || !isBuiltInPageSize(pageSize)
     ? new jsPDF({ orientation, unit: 'mm', format: [pageW, pageH] })
     : new jsPDF({ orientation, unit: 'mm', format: pageSize.toLowerCase() });
 

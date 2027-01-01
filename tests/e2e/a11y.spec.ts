@@ -53,6 +53,9 @@ test('home page passes axe WCAG 2.1 AA checks', async ({ page }) => {
 });
 
 test('command palette passes axe WCAG 2.1 AA checks', async ({ page }) => {
+  // The palette renders a few hundred rows; the scan takes about 13 s alone
+  // and has gone over the default 30 s under full-suite load.
+  test.setTimeout(90_000);
   await page.goto('/');
   await expect(page.locator('[role="menubar"]')).toBeVisible();
   await page.keyboard.press('Control+K');

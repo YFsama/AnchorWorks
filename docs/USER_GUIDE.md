@@ -274,6 +274,16 @@ Help 菜单、命令面板、保存状态按钮和右键 **Help / Settings** 会
 - File 菜单、Document 菜单、右键画布的 **Cut prep** 子菜单和命令面板都提供 2 mm 快速轮廓、焊接刻字路径、描边边缘转刻字路径、Add/Clear positioning marks、Add/Clear weed borders、可搜索的 Rows / Columns / 2×2 / 3×2 排废网格预设、Light / Standard / Heavy 桥接预设和 Clear bridges 恢复闭合路径、Banner Grommets、Save Test Cut File、显示/隐藏预览、清空刻字路径和发送刻画机；Document 菜单、命令面板、右键 Cut prep 和 Send to Plotter / Cutter 里也可单独 Clear contour、Clear trace 或 Clear regmarks，也可 Clear cut paths 一键清空整份刻画作业，避免回到轮廓窗口重做清理；顶部输出工具条的 Bridge 会直接套用 Standard 桥接，旁边 Clear 可立即 Clear bridges 恢复闭合路径；右键 **Print / Output** 也可先 Auto-arrange (Nest)，再直接添加或清除对位标记 / 排废边框 / 桥接 / 整份刻画路径 / 常用排废网格、生成横幅气眼并保存测试切割文件，Banner Grommets 弹窗内的小横幅 / 标准横幅 / 大横幅预设可用 Left/Right 或 Home/End 浏览并立即套用参数，同时向辅助技术读出预设名称、内缩、最大间距和孔径，也可按 Space/Enter 再确认当前按钮；File 菜单、命令面板和右键 Cut prep / Print / Output 也提供这些气眼预设，可不打开弹窗直接生成常用横幅孔位，底部 Cancel / Reset / Apply 也可键盘浏览，并向辅助技术读出当前动作；Reset 会恢复标准横幅的 20 mm 内缩、500 mm 最大间距和 10 mm 孔径，便于从小横幅/大横幅试验回到常用生产参数；Rhinestone Template 弹窗的 Fine / Standard / Bold 作业预设可同时套用钻石直径与间距，SS6 / SS10 / SS16 / SS20 钻石尺寸预设和 Dense / Standard / Loose 间距预设也都可用 Left/Right 或 Home/End 浏览并立即套用当前尺寸或间距，并向辅助技术读出作业名称、钻石直径或间距，也可按 Space/Enter 再确认当前按钮；File 菜单、命令面板和右键 Sign Effects 也提供 Fine / Standard / Bold stones 烫钻预设，可不打开弹窗直接生成常用热转钻模板，底部 Cancel / Reset / Apply 也可用 Left/Right 或 Home/End 浏览后再 Space/Enter 执行，并向辅助技术读出当前动作；Reset 会恢复 Standard stones 的 SS10 2.8 mm 钻石和 4 mm 标准间距，适合从精细/醒目烫钻试验回到常用热转模板参数。
 - 右键菜单也提供 **Rasterize**，方便在不进菜单栏的情况下把选中对象转成位图。
 
+### 打印机状态
+
+- **Production → Printer status…**（也在顶部栏 More… 菜单和命令面板）是打印机自己的仪表盘：墨量、当前错误与推荐处理、内置清零工具和打印调试页；底栏的打印机芯片同步显示健康状况、迷你墨量条和报警数，点击展开墨量、前三个问题以及"处理…"直达按钮。
+- **Status**：选择队列后读取 Epson 状态块（ST2）——各墨瓶墨量、维护盒、页计数、机型 / 序列号 / 固件——以及 Windows 队列状态（对任何品牌打印机都有效）。自动刷新只在对应对话框打开时进行；芯片只读 Windows 队列，从不向打印机发送作业。协议查询本身是 RAW 作业，会短暂出现在 Windows 队列里。
+- **Errors & fixes**：实时诊断列出打印机当前的每个问题——原因、分步处理方法，以及直达对应工具的按钮；查询框输入面板显示的内容即可：`0x97`、`E-01`、`000031`、Windows 错误号或指示灯描述。知识库每条都标注来源（Epson 手册 / 维修社区 / Windows SDK）；同一代码在不同机型含义可能不同，以本机手册为准。打印机处于严重错误时通常不回应任何查询，所以手动查码是永远可用的路径。
+- **Reset tools**：废墨垫计数（读取、临时清零、出厂清零）、EEPROM 备份 / 恢复、统计、打印头清洗和喷嘴检查——与 Epson 维护对话框同一套函数，但可以从对应的错误直达。清零会重写持久计数器：只在维护废墨垫或更换维护盒之后执行，每次都会二次确认。
+- **Print debug**：打印环境（运行环境、打印传输方式、窗口和 DPR）、打印自检（队列列表与标志、双向支持、RAW 通道往返延时、状态查询、队列；无应答只记为信息，不算失败）、五张测试页（喷嘴检查、打印头对齐、色条、真实尺寸标尺、套准标记，与打印对话框走同一管线，请按 100% / 实际大小打印）、Windows 队列管理和原始命令控制台，并可导出诊断报告。
+- **虚拟打印机**：浏览器 / Electron 版或没有 Epson 的电脑上，队列首位是一台虚拟 EcoTank，切换场景（墨量低、废墨垫溢出、卡纸、脱机、卡住的作业……）可演练每一种诊断，不会向真实队列发送任何内容。队列里还有第二台虚拟打印机（默认墨量低），用来演示多台打印机的视图。
+- **多台打印机**：选择框下方的打印机条为每个已安装队列显示一张卡片——健康状况、名称、Windows 状态、报警数和已读到的墨量条——点击即切换到该打印机，整块工具随之切换。状态栏芯片同时监视全部队列：圆点取其中最差的健康状况，数字是全部报警之和，名称后的"+N"是其余打印机台数；弹层的"打印机"列表可点选任一台（选择会同步到对话框）。其他打印机在后台只读 Windows 队列（虚拟打印机则完整读取），不会向真实打印机额外发送任何作业。尚未选择时，工具默认聚焦 Windows 默认打印机（纸张打印机优先，Print to PDF 之类的文档打印机靠后），并记住上次查看的那一台。卡片自动换行，队列再多也无需横向滚动。
+
 **自动保存**：每隔 ~5 秒写入 localStorage。崩溃后下次打开会弹 RecoveryDialog 让你选择恢复；底部 Discard / Restore 可用 Left/Right 或 Home/End 浏览后按 Space/Enter 执行，当前动作会向辅助技术读出，`Esc` 等同丢弃。
 **Recent Files**：File 菜单底部、命令面板和右键 **File / Import** 都能打开最近项目；Web 版会提示你在系统选择器里重新选择同名文件，也可清空列表。
 

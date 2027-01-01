@@ -2,27 +2,19 @@ import { exportSVG } from './io';
 import { callNative, isTauri } from './runtime';
 import { toast } from './toast';
 import { t } from './i18n';
-import { prepMarkMarginMm, renderTrimMarksSVG, type PrintPrep } from './printPrep';
+import { hasPrep, renderTrimMarksSVG, type PrintPrep } from './printPrep';
+import { fmtMm, printLayout, printSheetAndBox, svgViewBox, type PrintPlacement } from './printLayout';
+import {
+  DEFAULT_PRINT_OPTIONS, isBuiltInPageSize, orientedPageSizeMm, PAGE_DIMS_MM, pageSizeMm,
+  type BuiltInPageSize, type PrintOptions,
+} from './printPage';
 
-export interface PrintOptions {
-  pageSize: 'A4' | 'A3' | 'Letter' | 'Legal';
-  orientation: 'portrait' | 'landscape';
-  fit: 'actual' | 'fit' | 'fill';
-  marginMm: number;
-}
-
-export const PAGE_DIMS_MM: Record<PrintOptions['pageSize'], [number, number]> = {
-  A4: [210, 297],
-  A3: [297, 420],
-  Letter: [216, 279],
-  Legal: [216, 356],
-};
-
-/** True when any prep overlay actually needs to be drawn. */
-function hasPrep(prep?: PrintPrep): prep is PrintPrep {
-  if (!prep) return false;
-  return prep.cropMarks || prep.registrationMarks || prep.pageInfo || prep.bleedMm > 0 || prep.scaleCheck === true;
-}
+// Page-size resolution lives in printPage.ts — dependency-free, so the
+// layout / preview / hand-off can import it without a cycle. Re-exported
+// here because this is the import path every print call site has always used.
+export { DEFAULT_PRINT_OPTIONS, isBuiltInPageSize, orientedPageSizeMm, PAGE_DIMS_MM, pageSizeMm };
+export type { BuiltInPageSize, PrintOptions };
+export type { PrintPlacement } from './printLayout';
 
 /* ------------------------------------------------------------------ */
 /* Print transport plumbing — shared by printer.ts and io3.ts         */
@@ -180,78 +172,92 @@ function spawnPrintIframe(html: string, removalMs: number) {
   setTimeout(() => document.body.removeChild(iframe), removalMs);
 }
 
+/** Strip an exported SVG document down to its content, re-rooted in a `<g>`
+ *  that carries the namespaces the markup inside relies on. */
+function svgContent(svg: string): string {
+  return svg
+    .replace(/<\?xml[^?]*\?>/, '')
+    .replace(/<!DOCTYPE[^>]*>/, '')
+    .replace(/<svg\b[^>]*>/i, '<g xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xml:space="preserve">')
+    .replace(/<\/svg>\s*$/, '</g>');
+}
+
+/**
+ * The page SVG: the artwork placed and scaled exactly as `printLayout`
+ * says, inside a clipping box, with the prep marks drawn around that box.
+ *
+ * The artwork sits in an inner `<svg>` that carries the document's viewBox
+ * and an explicit position and size — the one construction a browser scales
+ * by. (A viewBox-less wrapper with `preserveAspectRatio` scales nothing:
+ * the canvas SVG's own width/height get taken literally, which is how the
+ * prep path used to print the canvas at 1 px = 1 mm, cropped to the trim
+ * box.) `overflow="hidden"` on the box does the clipping that CSS
+ * `object-fit: cover` never applied to an inline SVG, so 'fill' and
+ * 'actual' really are cut off where they leave the box.
+ */
+export function renderPrintPageSvg(svg: string, opts: PrintOptions, prep?: PrintPrep): string {
+  const { sheet, box } = printSheetAndBox(opts, prep);
+  const prepOn = hasPrep(prep);
+  // Without prep the margin lives in @page, so the page div — and the root
+  // viewBox — covers only the box; with prep it covers the whole sheet.
+  const rootW = prepOn ? sheet.w : box.w;
+  const rootH = prepOn ? sheet.h : box.h;
+  // A nested <svg x y> translates the coordinate system of its children, so
+  // the artwork is placed relative to the clipping box it sits in.
+  const clipX = prepOn ? box.x : 0;
+  const clipY = prepOn ? box.y : 0;
+  const viewBox = svgViewBox(svg);
+  const layout = viewBox ? printLayout(viewBox.w, viewBox.h, opts, prep) : null;
+  // No measurable document: embed it as exported, unscaled.
+  const art = viewBox && layout
+    ? `<svg x="${fmtMm(layout.art.x - box.x)}" y="${fmtMm(layout.art.y - box.y)}" width="${fmtMm(layout.art.w)}" height="${fmtMm(layout.art.h)}" viewBox="${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}">${svgContent(svg)}</svg>`
+    : svg;
+  const marks = prepOn
+    ? `<g transform="translate(${fmtMm(clipX)} ${fmtMm(clipY)})">${renderTrimMarksSVG(box.w, box.h, prep)}</g>`
+    : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${fmtMm(rootW)}mm" height="${fmtMm(rootH)}mm" viewBox="0 0 ${fmtMm(rootW)} ${fmtMm(rootH)}">
+      <svg x="${fmtMm(clipX)}" y="${fmtMm(clipY)}" width="${fmtMm(box.w)}" height="${fmtMm(box.h)}" overflow="hidden">${art}</svg>${marks}
+    </svg>`;
+}
+
 /** Print the current canvas. Under the Tauri shell the payload is printed
  *  through the native PrintOperation (`print_native`); in a browser it goes
  *  through the hidden-iframe + `window.print()` path. See
- *  `pickPrintTransport` for why the shell can't rely on `window.print()`. */
-export function printCanvas(opts: PrintOptions, prep?: PrintPrep) {
+ *  `pickPrintTransport` for why the shell can't rely on `window.print()`.
+ *
+ *  With prep, @page is the grown sheet with no margin — the marks need
+ *  every mm of it, and the printer's own unprintable band is accounted for
+ *  by `prepMarkMarginMm`. Without, @page keeps the page margin so the
+ *  driver's band stacks with it. The `svg` rule is scoped to the root
+ *  element so no engine's CSS sizing can reach the nested viewports.
+ *
+ *  Returns what it placed (null for a document with no measurable size) —
+ *  the print-then-cut handoff records it with the job. */
+export function printCanvas(opts: PrintOptions, prep?: PrintPrep): PrintPlacement | null {
   const svg = exportSVG();
-  const [pw, ph] = opts.orientation === 'portrait'
-    ? PAGE_DIMS_MM[opts.pageSize]
-    : ([...PAGE_DIMS_MM[opts.pageSize]].reverse() as [number, number]);
-  const fit = opts.fit;
-  const m = opts.marginMm;
-
-  // When prep is requested, we wrap the canvas SVG in an outer SVG sized to
-  // include the bleed margin on every side, and overlay the marks layer
-  // around the trim box. The @page size is grown by 2*bleed so the marks fit
-  // on the printed page.
-  if (hasPrep(prep)) {
-    const bleed = Math.max(0, prep.bleedMm);
-    // Outer page size includes bleed plus a mark margin so marks aren't
-    // clipped by the printer's hardware margin. Vendor reg-mark styles with
-    // long arms (Roland 25 mm) and the scale-check block grow it; 'generic'
-    // stays at the historical 12 mm.
-    const MARK_MARGIN = prepMarkMarginMm(prep);
-    const outerW = pw + (bleed + MARK_MARGIN) * 2;
-    const outerH = ph + (bleed + MARK_MARGIN) * 2;
-    const offX = bleed + MARK_MARGIN; // trim box top-left within outer SVG
-    const offY = bleed + MARK_MARGIN;
-
-    const innerSvg = svg
-      .replace(/<\?xml[^?]*\?>/, '')
-      .replace(/<!DOCTYPE[^>]*>/, '');
-
-    const marks = renderTrimMarksSVG(pw, ph, prep);
-
-    const wrappedSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${outerW}mm" height="${outerH}mm" viewBox="0 0 ${outerW} ${outerH}">
-      <g transform="translate(${offX} ${offY})">
-        <!-- artwork scaled to the trim box -->
-        <svg width="${pw}" height="${ph}" x="0" y="0" preserveAspectRatio="xMidYMid ${fit === 'fill' ? 'slice' : 'meet'}">${innerSvg}</svg>
-        <!-- prep marks -->
-        <g>${marks}</g>
-      </g>
-    </svg>`;
-
-    printHtmlDocument({
-      title: 'Print',
-      delayMs: 100,
-      css: `
-      @page { size: ${outerW}mm ${outerH}mm; margin: 0; marks: crop; }
-      html, body { margin: 0; padding: 0; background: white; }
-      .page { width: ${outerW}mm; height: ${outerH}mm; }
-      svg { display: block; width: 100%; height: 100%; }`,
-      body: `<div class="page">${wrappedSvg}</div>`,
-    });
-    return;
-  }
-
-  const containerStyle = fit === 'actual'
-    ? `width: auto; height: auto;`
-    : fit === 'fit'
-      ? `width: 100%; height: 100%; object-fit: contain;`
-      : `width: 100%; height: 100%; object-fit: cover;`;
+  const viewBox = svgViewBox(svg);
+  const layout = viewBox ? printLayout(viewBox.w, viewBox.h, opts, prep) : null;
+  const prepOn = hasPrep(prep);
+  const [pw, ph] = orientedPageSizeMm(opts);
+  const m = Math.max(0, opts.marginMm);
+  const { sheet } = printSheetAndBox(opts, prep);
+  const pageCss = prepOn
+    ? `@page { size: ${fmtMm(sheet.w)}mm ${fmtMm(sheet.h)}mm; margin: 0; marks: crop; }`
+    : `@page { size: ${pw}mm ${ph}mm; margin: ${m}mm; }`;
+  const pageW = prepOn ? sheet.w : pw - m * 2;
+  const pageH = prepOn ? sheet.h : ph - m * 2;
 
   printHtmlDocument({
     title: 'Print',
     delayMs: 100,
     css: `
-    @page { size: ${pw}mm ${ph}mm; margin: ${m}mm; }
+    ${pageCss}
     html, body { margin: 0; padding: 0; background: white; }
-    .page { width: ${pw - m * 2}mm; height: ${ph - m * 2}mm; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-    svg { ${containerStyle} max-width: 100%; max-height: 100%; }`,
-    body: `<div class="page">${svg}</div>`,
+    .page { width: ${fmtMm(pageW)}mm; height: ${fmtMm(pageH)}mm; }
+    .page > svg { display: block; width: 100%; height: 100%; }`,
+    body: `<div class="page">${renderPrintPageSvg(svg, opts, prep)}</div>`,
   });
+  return viewBox && layout ? { viewBox, layout } : null;
 }
 
 /** Print an already-composed image (PNG data URL) at an EXACT physical size —

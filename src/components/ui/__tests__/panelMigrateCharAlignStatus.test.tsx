@@ -320,6 +320,12 @@ const FROZEN_STATUS_TOOLBAR =
   + '<span class="text-muted">Plotter</span>'
   + icon('chevron-up', 10, ' text-muted', '<path d="m18 15-6-6-6 6"></path>')
   + '</span></span>'
+  // printer chip skeleton (aria-hidden, NOT part of the roving set) — status tool chip
+  + '<span class="relative" aria-hidden="true"><span class="flex items-center gap-1.5 px-1.5 py-0.5 rounded text-[10px] tabular-nums"><span class="inline-block h-2 w-2 rounded-full bg-muted"></span>'
+  + icon('printer', 11, ' text-muted', '<path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"></path><rect x="6" y="14" width="12" height="8" rx="1"></rect>')
+  + '<span class="text-muted">Printer</span>'
+  + icon('chevron-up', 10, ' text-muted', '<path d="m18 15-6-6-6 6"></path>')
+  + '</span></span>'
   + badge('GRID', false, 'hash', '<line x1="4" x2="20" y1="9" y2="9"></line><line x1="4" x2="20" y1="15" y2="15"></line><line x1="10" x2="8" y1="3" y2="21"></line><line x1="16" x2="14" y1="3" y2="21"></line>')
   + badge('SNAP', false, 'magnet', '<path d="m12 15 4 4"></path><path d="M2.352 10.648a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.029-6.029a1 1 0 1 1 3 3l-6.029 6.029a1.205 1.205 0 0 0 0 1.704l2.296 2.296a1.205 1.205 0 0 0 1.704 0l6.365-6.367A1 1 0 0 0 8.716 4.282z"></path><path d="m5 8 4 4"></path>')
   + badge('GUIDES', true, 'crosshair', '<circle cx="12" cy="12" r="10"></circle><line x1="22" x2="18" y1="12" y2="12"></line><line x1="6" x2="2" y1="12" y2="12"></line><line x1="12" x2="12" y1="6" y2="2"></line><line x1="12" x2="12" y1="22" y2="18"></line>')

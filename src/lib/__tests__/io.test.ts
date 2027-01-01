@@ -69,6 +69,15 @@ describe('exportSVG includeCutPaths', () => {
     expect(withCuts).toContain('class="CutContour"');
   });
 
+  it('pins the viewBox to the document, never the zoomed/panned viewport', () => {
+    // fabric's toSVG derives its viewBox from viewportTransform unless told
+    // otherwise — a zoomed-in canvas used to export as a cropped SVG.
+    const canvas = { width: 400, height: 300, toSVG: vi.fn(() => BASE_SVG) };
+    vi.spyOn(canvasEngine, 'getCanvas').mockReturnValue(canvas as never);
+    exportSVG();
+    expect(canvas.toSVG).toHaveBeenCalledWith({ viewBox: { x: 0, y: 0, width: 400, height: 300 } });
+  });
+
   it('returns empty string without a canvas', () => {
     vi.spyOn(canvasEngine, 'getCanvas').mockReturnValue(null as never);
     expect(exportSVG({ includeCutPaths: true })).toBe('');

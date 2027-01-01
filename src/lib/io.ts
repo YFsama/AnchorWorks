@@ -39,7 +39,13 @@ export interface ExportSvgOptions {
 export function exportSVG(opts?: ExportSvgOptions): string {
   const canvas = getCanvas();
   if (!canvas) return '';
-  const svg = canvas.toSVG();
+  // The DOCUMENT, never the viewport: fabric's toSVG derives its viewBox
+  // from the zoom/pan viewportTransform by default (svgViewportTransformation),
+  // so a zoomed-in canvas exported as a cropped, magnified SVG — and every
+  // print, PDF and plotter job built on this string followed the view.
+  // Pinning the viewBox to the canvas keeps the objects' document
+  // coordinates (cut paths are in the same space) whatever the zoom is.
+  const svg = canvas.toSVG({ viewBox: { x: 0, y: 0, width: canvas.width, height: canvas.height } });
   return opts?.includeCutPaths ? appendCutPathsToSvg(svg, useEditor.getState().cutPaths) : svg;
 }
 

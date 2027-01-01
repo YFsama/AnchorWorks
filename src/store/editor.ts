@@ -206,6 +206,9 @@ interface EditorState {
   // Modal flags
   showPlotter: boolean;
   showEpsonMaint: boolean;
+  showPrinterManager: boolean;
+  /** Printer status tool — ink, error codes + fixes, resets, print debug. */
+  showPrinterStatus: boolean;
   showPrint: boolean;
   openPrintPrep: boolean;
   showDocSettings: boolean;
@@ -251,7 +254,7 @@ interface EditorState {
   showProductionPreview: boolean;
   showGangSheet: boolean;
   showTraceArt: boolean;
-  setModal: (k: 'openPrintPrep' | 'showPlotter' | 'showEpsonMaint' | 'showPrint' | 'showDocSettings' | 'showTemplates' | 'showShortcuts' | 'showCommandPalette' | 'showHelpCenter' | 'showRepeat' | 'showPreferences' | 'showKeymapEditor' | 'showCutContour' | 'showTilePrint' | 'showOutline' | 'showRecolor' | 'showVariableData' | 'showRhinestone' | 'showSimplify' | 'showTransform' | 'showRoundCorners' | 'showOffsetPath' | 'showBlend' | 'showRoughen' | 'showZigzag' | 'showPucker' | 'showTwist' | 'showFreeDistort' | 'showStar' | 'showFindReplace' | 'showSingleLineText' | 'showFreeformGradient' | 'showSaturate' | 'showHue' | 'showSplitGrid' | 'showResize' | 'showBrightness' | 'showShear' | 'showWarp' | 'showGrommets' | 'showMakeSticker' | 'showSurfaceWrap' | 'showMarginGuides' | 'showSeparations' | 'showProductionPreview' | 'showGangSheet' | 'showTraceArt', v: boolean) => void;
+  setModal: (k: 'openPrintPrep' | 'showPlotter' | 'showEpsonMaint' | 'showPrinterManager' | 'showPrinterStatus' | 'showPrint' | 'showDocSettings' | 'showTemplates' | 'showShortcuts' | 'showCommandPalette' | 'showHelpCenter' | 'showRepeat' | 'showPreferences' | 'showKeymapEditor' | 'showCutContour' | 'showTilePrint' | 'showOutline' | 'showRecolor' | 'showVariableData' | 'showRhinestone' | 'showSimplify' | 'showTransform' | 'showRoundCorners' | 'showOffsetPath' | 'showBlend' | 'showRoughen' | 'showZigzag' | 'showPucker' | 'showTwist' | 'showFreeDistort' | 'showStar' | 'showFindReplace' | 'showSingleLineText' | 'showFreeformGradient' | 'showSaturate' | 'showHue' | 'showSplitGrid' | 'showResize' | 'showBrightness' | 'showShear' | 'showWarp' | 'showGrommets' | 'showMakeSticker' | 'showSurfaceWrap' | 'showMarginGuides' | 'showSeparations' | 'showProductionPreview' | 'showGangSheet' | 'showTraceArt', v: boolean) => void;
 
   // Cut paths — vinyl-cutter geometry that lives ALONGSIDE the canvas
   // content. Contour offsets, bitmap traces, and registration marks all
@@ -268,6 +271,13 @@ interface EditorState {
   // Not persisted, not in history: setting it never marks the document dirty.
   canvasCutPreview: CanvasCutPreview | null;
   setCanvasCutPreview: (p: EditorState['canvasCutPreview']) => void;
+
+  // Print → cut hand-off: the printed sheet (printJobs id) the Plotter
+  // dialog should pick up when it opens. Written by the Print dialog's
+  // "send to plotter" follow-up / the Printer Manager's queue, consumed
+  // (and cleared) by the Plotter dialog on mount. Transient, never persisted.
+  plotterPrintJobId: string | null;
+  setPlotterPrintJobId: (id: string | null) => void;
 
   // User guides — persistent ruler-dragged guide lines (scene-space position).
   // `axis: 'h'` is a horizontal line varying in Y; 'v' is vertical varying in X.
@@ -390,6 +400,8 @@ export const useEditor = create<EditorState>((set) => ({
 
   showPlotter: false,
   showEpsonMaint: false,
+  showPrinterManager: false,
+  showPrinterStatus: false,
   showPrint: false,
   openPrintPrep: false,
   showDocSettings: false,
@@ -449,6 +461,8 @@ export const useEditor = create<EditorState>((set) => ({
   setCutPathsVisible: (v) => set({ cutPathsVisible: v }),
   canvasCutPreview: null,
   setCanvasCutPreview: (p) => set({ canvasCutPreview: p }),
+  plotterPrintJobId: null,
+  setPlotterPrintJobId: (id) => set({ plotterPrintJobId: id }),
 
   userGuides: loadGuides(),
   guidesLocked: false,

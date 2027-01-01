@@ -47,6 +47,12 @@ export interface PrintPrep {
    *  networked Graphtec can recall this sheet's cut job by scanning it.
    *  Independent of `registrationMarks`. Unset → output unchanged. */
   barcodeBand?: { linkInfo: string };
+  /** Minimum clear band between the trim box and the sheet edge, mm. The
+   *  marks' own reach always sets a floor (see `prepMarkMarginMm`); this
+   *  raises it when the cutter asks for more room than the marks need —
+   *  Graphtec ARMS reads no mark nearer than 50 mm from the sheet edge.
+   *  Unset / 0 → the marks' reach. */
+  markMarginMm?: number;
 }
 
 export const defaultPrintPrep: PrintPrep = {
@@ -57,6 +63,17 @@ export const defaultPrintPrep: PrintPrep = {
   regMarkStyle: 'generic',
   scaleCheck: false,
 };
+
+/** True when any prep overlay actually needs to be drawn — the one
+ *  definition shared by print (printer.ts), PDF export (io2.ts), the
+ *  preview and the layout, so a prep the dialog offers can never be one
+ *  the output silently drops. The barcode band counts: it grows the page
+ *  on its own (see prepMarkMarginMm). */
+export function hasPrep(prep?: PrintPrep): prep is PrintPrep {
+  if (!prep) return false;
+  return prep.cropMarks || prep.registrationMarks || prep.pageInfo
+    || prep.bleedMm > 0 || prep.scaleCheck === true || !!prep.barcodeBand;
+}
 
 /**
  * Returns the inner contents of a `<g>` element (no wrapper) drawing all
@@ -204,7 +221,8 @@ export function renderTrimMarksSVG(pageW: number, pageH: number, prep: PrintPrep
  * The Data-Link barcode band forces at least 31 mm (20 mm lead + 9 mm band
  * + 2 mm clear above the trim box) so the band really lands 20 mm from the
  * media's leading edge; a larger extent (e.g. scale-check + page-info at
- * 33 mm) still wins.
+ * 33 mm) still wins. `markMarginMm` is the operator's floor on top of all
+ * of it (the ARMS 50 mm rule).
  */
 export function prepMarkMarginMm(prep: PrintPrep): number {
   let extent = 8; // crop marks: 3mm offset + 5mm arm
@@ -216,7 +234,7 @@ export function prepMarkMarginMm(prep: PrintPrep): number {
   }
   // The band is a flat media-space requirement (not extent+1 like the
   // stroke-based marks) — clamp the final result directly.
-  return Math.max(12, extent + 1, prep.barcodeBand ? BARCODE_BAND_PAGE_MARGIN_MM : 0);
+  return Math.max(12, extent + 1, prep.barcodeBand ? BARCODE_BAND_PAGE_MARGIN_MM : 0, prep.markMarginMm ?? 0);
 }
 
 function round1(n: number): string {

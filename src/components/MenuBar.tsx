@@ -30,7 +30,7 @@ import { openErrorLogDialog } from '../lib/errorLog';
 import { getFormat } from '../lib/formats';
 import { copySelection, cutSelection, pasteFromClipboard } from '../lib/clipboard';
 import { resetOnboarding } from '../lib/onboarding';
-import { useT, useI18n, LANGUAGES, t as tStatic, type Lang } from '../lib/i18n';
+import { useT, useI18n, LANGUAGES, t as tStatic, tf, type Lang } from '../lib/i18n';
 import { Logo } from './Logo';
 import { FLYOUT_PARKED, useFlyoutPosition } from './ui/useFlyoutPosition';
 import { showConfirm } from '../lib/confirm';
@@ -801,6 +801,8 @@ export function MenuBar({ onToggleAI, onToggleDebug, onShowOnboarding }: Props) 
         { label: t('Tile Print…'), onClick: () => setModal('showTilePrint', true), kbd: getBinding('file.tilePrint') },
         { label: t('Add Print Marks'), onClick: () => { const n = addPrintMarksToArtboard(); if (n) toast.success(`${n} ${t('print marks added')}`); else toast.warn(t('No artboard for print marks.')); } },
         { label: t('Clear Print Marks'), onClick: () => { const n = clearPrintMarks(); if (n) toast.success(`${n} ${t('print marks cleared')}`); else toast.warn(t('No print marks.')); } },
+        { label: t('Printer manager…'), onClick: () => setModal('showPrinterManager', true) },
+        { label: t('Printer status…'), onClick: () => setModal('showPrinterStatus', true) },
         { label: t('Epson maintenance…'), onClick: () => setModal('showEpsonMaint', true) },
         { sep: true },
         { label: t('Auto-arrange (Nest)'), onClick: runAutoNest },
@@ -1112,6 +1114,8 @@ export function MenuBar({ onToggleAI, onToggleDebug, onShowOnboarding }: Props) 
               { sep: true },
               { label: t('Print Prep…'), onClick: openPrintPrep },
               { label: t('Tile Print…'), onClick: () => setModal('showTilePrint', true), kbd: getBinding('file.tilePrint') },
+              { label: t('Printer manager…'), onClick: () => setModal('showPrinterManager', true) },
+              { label: t('Printer status…'), onClick: () => setModal('showPrinterStatus', true) },
               { sep: true },
               { label: t('Export SVG'), onClick: async () => { void getFormat('svg')?.export?.(); }, kbd: getBinding('file.exportSvg') },
               { label: t('Document Settings…'), onClick: () => setModal('showDocSettings', true) },
@@ -1165,6 +1169,10 @@ export function MenuBar({ onToggleAI, onToggleDebug, onShowOnboarding }: Props) 
                     ? `${formatNativeOS(nativeInfo.os)} ${nativeInfo.arch}`
                     : getOSLabel()}
                 </span>
+                {/* The commit this bundle came from — two branches can share a version number. */}
+                {__APP_BUILD__ && (
+                  <span className="text-muted/80" data-app-build={__APP_BUILD__}>{' · '}{tf('Build {n}', { n: __APP_BUILD__ })}</span>
+                )}
               </div>
               <p className="text-muted text-xs leading-relaxed">
                 {t('An AI-assisted vector editor built with Fabric.js, React, and Tailwind. AI features powered by Anthropic. Source managed with Git.')}

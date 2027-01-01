@@ -4,7 +4,7 @@ import { X, Printer, RotateCcw } from 'lucide-react';
 import { useEditor } from '../store/editor';
 import { getCanvas } from '../lib/canvasEngine';
 import { tilePrint } from '../lib/io3';
-import { PAGE_DIMS_MM, type PrintOptions } from '../lib/printer';
+import { PAGE_DIMS_MM, type BuiltInPageSize, type PrintOptions } from '../lib/printer';
 import { useT } from '../lib/i18n';
 import { useEscapeClose } from '../lib/hooks/useEscapeClose';
 import { useFocusRestore } from '../lib/hooks/useFocusRestore';
@@ -14,7 +14,9 @@ import { ReviewedFooter } from './ui/ReviewedFooter';
 import { SearchableListActions } from './ui/SearchableListActions';
 
 const MM_TO_PX = 3.7795; // 96dpi
-const PAGE_SIZES: PrintOptions['pageSize'][] = ['A4', 'A3', 'Letter', 'Legal'];
+// Tiles are always cut from the built-in sheet sizes (printer profiles
+// add their own pages to the Print dialog, not here).
+const PAGE_SIZES: BuiltInPageSize[] = ['A4', 'A3', 'Letter', 'Legal'];
 const OVERLAP_PRESETS_MM = [0, 5, 10, 15, 20];
 const TILE_MARGIN_PRESETS_MM = [0, 3, 5, 10, 15];
 const GRID_PRESETS = [
@@ -44,7 +46,7 @@ export function TilePrintDialog() {
   const open = useEditor(s => s.showTilePrint);
   const selectionKey = useEditor(s => s.selectionIds.join('|'));
   const close = useCallback(() => useEditor.getState().setModal('showTilePrint', false), []);
-  const [pageSize, setPageSize] = useState<PrintOptions['pageSize']>('A4');
+  const [pageSize, setPageSize] = useState<BuiltInPageSize>('A4');
   const [orientation, setOrientation] = useState<PrintOptions['orientation']>('portrait');
   const [manualCols, setManualColsState] = useState(2);
   const [manualRows, setManualRowsState] = useState(2);

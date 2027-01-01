@@ -24,7 +24,9 @@ import { showConfirm } from '../lib/confirm';
 import { getCanvas } from '../lib/canvasEngine';
 import { download, exportSVG } from '../lib/io';
 import { isTauri } from '../lib/runtime';
-import { useT } from '../lib/i18n';
+import { t as tStatic, tf, useT } from '../lib/i18n';
+import { buildPrintCutSheet, paperHeightForMarkRect, placementOf, type PrintCutSheet } from '../lib/printCutHandoff';
+import { getPrintJob, latestPrintJob, pendingCutJobs, updatePrintJob } from '../lib/printJobs';
 import { toast } from '../lib/toast';
 import { useEscapeClose } from '../lib/hooks/useEscapeClose';
 import { useFocusRestore } from '../lib/hooks/useFocusRestore';
@@ -142,7 +144,14 @@ export function PlotterDialog() {
   // Machine settings hydrate from localStorage (see savePlotterPrefs) so a
   // dialled-in cutter setup survives dialog reopens and app restarts.
   const savedPrefs = useMemo(() => loadPlotterPrefs(), []);
-  const [opts, setOpts] = useState<PlotterOptions>(savedPrefs.opts ?? defaultPlotterOptions);
+  // Print → cut hand-off (printCutHandoff): a printed sheet's cut paths,
+  // re-based on the registration marks the printer drew, stand in for the
+  // canvas's while one is loaded. The Print dialog / the print queue ask
+  // for a sheet by id right before this dialog opens; the request is
+  // consumed once on mount and nothing below ever touches the store's own
+  // cut paths — detaching simply goes back to them.
+  const initialSheet = useMemo(() => loadPrintSheet(useEditor.getState().plotterPrintJobId), []);
+  const [opts, setOpts] = useState<PlotterOptions>(() => withPrintSheet(savedPrefs.opts ?? defaultPlotterOptions, initialSheet?.sheet));
   const [format, setFormat] = useState<'gcode' | 'hpgl'>(savedPrefs.format ?? 'hpgl');
   const [code, setCode] = useState('');
   // Filename when the code tab shows a loaded third-party file ('' = generated).
@@ -214,7 +223,7 @@ export function PlotterDialog() {
   // ARMS registration emit toggle. The values live in opts.arms (so they
   // persist with the prefs blob); the toggle gates whether buildOut actually
   // passes the block — only valid with the Graphtec FC dialect (see plotter.ts).
-  const [armsEnabled, setArmsEnabled] = useState(() => !!savedPrefs.opts?.arms);
+  const [armsEnabled, setArmsEnabled] = useState(() => !!savedPrefs.opts?.arms || !!initialSheet?.sheet.arms);
   const [materialId, setMaterialId] = useState(savedPrefs.materialId ?? '');
   const [materialQuery, setMaterialQuery] = useState('');
   // User material library (userMaterials.ts) — saved cards loaded once per
@@ -272,14 +281,19 @@ export function PlotterDialog() {
   // runtime only. The host and job name persist in DEDICATED localStorage
   // keys ('vector.datalink.host' / 'vector.datalink.job') — NOT the plotter
   // prefs blob in plotter.ts (sibling-owned file; additive fields there are
-  // the integrator's call). The job-name default would ideally come from the
-  // print-prep barcode band's linkInfo, but that lives in PrintDialog-local
-  // state with no shared store yet — 'ANCHOR01' (the print dialog's own
-  // fallback) stands in until the integrator wires a shared source.
+  // the integrator's call). The job name defaults to the link info of the
+  // most recent print (the barcode band printed on that sheet), so a
+  // networked Graphtec recalls the job that matches the sheet in hand —
+  // no shared store was needed, the print log (printJobs.ts) is the source.
   const [dataLinkOpen, setDataLinkOpen] = useState(false);
   const [dlHost, setDlHost] = useState(() => window.localStorage.getItem('vector.datalink.host') ?? '');
   const [dlPort, setDlPort] = useState(9100);
-  const [dlJobName, setDlJobName] = useState(() => window.localStorage.getItem('vector.datalink.job') ?? 'ANCHOR01');
+  const [dlJobName, setDlJobName] = useState(() => {
+    const stored = window.localStorage.getItem('vector.datalink.job');
+    if (stored) return stored;
+    const lastPrint = latestPrintJob();
+    return (lastPrint && (lastPrint.linkInfo || lastPrint.jobCode)) || 'ANCHOR01';
+  });
   const [dlBusy, setDlBusy] = useState(false);
   const [dlLog, setDlLog] = useState<string[]>([]);
   // Open Data-Link handle — closed when the dialog goes away (a Graphtec
@@ -381,12 +395,28 @@ export function PlotterDialog() {
 
   const cutPaths = useEditor(s => s.cutPaths);
   const clearCutPaths = useEditor(s => s.clearCutPaths);
-  const cutPathCount = cutPaths.length;
+  // The loaded printed sheet (null = the canvas's own cut paths).
+  const [printSheet, setPrintSheet] = useState<LoadedPrintSheet | null>(() => initialSheet
+    ? { ...initialSheet, prev: { placement: savedPrefs.opts?.placement ?? 'job', paperHeightUnits: savedPrefs.opts?.paperHeightUnits ?? defaultPlotterOptions.paperHeightUnits, paperHeightManual: savedPrefs.opts?.paperHeightManual, originBottomLeft: savedPrefs.opts?.originBottomLeft ?? defaultPlotterOptions.originBottomLeft } }
+    : null);
+  // Printed sheets still owing a cut — bumped after every change so the
+  // offer card below the preview stays current.
+  const [pendingSheets, setPendingSheets] = useState(() => pendingCutJobs());
+  const refreshPending = () => setPendingSheets(pendingCutJobs());
+  useEffect(() => {
+    // The hand-off request has been read (initialSheet) — let it go.
+    useEditor.getState().setPlotterPrintJobId(null);
+  }, []);
+  useEffect(() => {
+    if (initialSheet) toast.info(sheetNotice(initialSheet), { title: tStatic('Print then cut'), duration: 9000 });
+  }, [initialSheet]);
+  const baseCuts = printSheet ? printSheet.sheet.cuts : cutPaths;
+  const cutPathCount = baseCuts.length;
   const cutPathCounts = useMemo(() => ({
-    outline: cutPaths.filter(p => p.kind === 'outline').length,
-    trace: cutPaths.filter(p => p.kind === 'trace').length,
-    regmark: cutPaths.filter(p => p.kind === 'regmark').length,
-  }), [cutPaths]);
+    outline: baseCuts.filter(p => p.kind === 'outline').length,
+    trace: baseCuts.filter(p => p.kind === 'trace').length,
+    regmark: baseCuts.filter(p => p.kind === 'regmark').length,
+  }), [baseCuts]);
   const hasRegmarks = cutPathCounts.regmark > 0;
   const activeWeedGridPreset = WEED_GRID_PRESETS.find((preset) => weedRows === preset.rows && weedCols === preset.cols)?.value ?? '';
   const activeBridgePreset = BRIDGE_PRESETS.find((preset) => bridgeCount === preset.count && Math.abs(bridgeGap - preset.gap) < 0.001)?.value ?? '';
@@ -394,9 +424,9 @@ export function PlotterDialog() {
   // Distinct source colours present, for the separation swatch row.
   const colors = useMemo(() => {
     const set = new Set<string>();
-    for (const p of cutPaths) if (p.color) set.add(p.color);
+    for (const p of baseCuts) if (p.color) set.add(p.color);
     return [...set];
-  }, [cutPaths]);
+  }, [baseCuts]);
 
   const normalizedMaterialQuery = materialQuery.trim().toLowerCase();
   // Merged library: the read-only built-ins first, the user's saved cards
@@ -428,15 +458,15 @@ export function PlotterDialog() {
   // The job that will actually ship: colour-muted outlines drop out, but
   // colourless paths (reg marks, weed borders) always cut.
   const activePaths = useMemo(
-    () => cutPaths.filter(p => !p.color || !mutedColors.has(p.color)),
-    [cutPaths, mutedColors],
+    () => baseCuts.filter(p => !p.color || !mutedColors.has(p.color)),
+    [baseCuts, mutedColors],
   );
 
-  // Layered-vinyl split of the FULL store job (muting is the manual cut-by-
-  // colour workflow; layers manage their own per-colour subsets). The Layers
+  // Layered-vinyl split of the FULL job (muting is the manual cut-by-colour
+  // workflow; layers manage their own per-colour subsets). The Layers
   // section only appears when this yields ≥2 colours to stack — otherwise
   // there is nothing multi-colour to cut and we render nothing at all.
-  const layers = useMemo(() => buildVinylLayers(cutPaths), [cutPaths]);
+  const layers = useMemo(() => buildVinylLayers(baseCuts), [baseCuts]);
 
   // Trap dry-run preview: how many paths the Trap button would offset at
   // the current trap mm for the CURRENT layer set — recomputed when the mm
@@ -1027,6 +1057,11 @@ export function PlotterDialog() {
       });
       toast.success(successMsg);
       logJob('ok', (nowMs() - t0) / 1000, link.describe());
+      // A loaded printed sheet is now cutting — take it off the to-cut queue.
+      if (printSheet) {
+        updatePrintJob(printSheet.jobId, { cut: 'sent', cutSentAt: nowMs() });
+        refreshPending();
+      }
     } catch (e) {
       if ((e as Error).name === 'AbortError') {
         // Stop safely: pen up (HP-GL) / feed hold (grbl) as a best effort.
@@ -1050,6 +1085,23 @@ export function PlotterDialog() {
       getSharedPlotterLink().activeJobSignal = null;
     }
     return true;
+  };
+
+  /** Take a printed sheet from the log: its cut paths, re-based on its
+   *  marks, become the job and the machine options line up on them — a
+   *  bottom-left origin one mark-rectangle height up, so (0, 0) is the
+   *  lower-left mark, plus the ARMS block when the marks are Graphtec's.
+   *  The dialect is never switched for the operator: a wrong dialect sends
+   *  garbage to whatever is on the port. */
+  const adoptPrintSheet = (id: string) => {
+    const loaded = loadPrintSheet(id);
+    if (!loaded) return;
+    const prev = { placement: opts.placement ?? 'job', paperHeightUnits: opts.paperHeightUnits, paperHeightManual: opts.paperHeightManual, originBottomLeft: opts.originBottomLeft };
+    setPrintSheet({ ...loaded, prev });
+    setOpts((o) => withPrintSheet(o, loaded.sheet));
+    if (loaded.sheet.arms) setArmsEnabled(true);
+    setTab('output');
+    toast.info(sheetNotice(loaded), { title: t('Print then cut'), duration: 9000 });
   };
 
   /** Pause the stream between chunks — the machine drains its buffer and
@@ -2877,6 +2929,57 @@ export function PlotterDialog() {
           {/* ---- Output pane: preview / colours / layers / job prep ---- */}
           {tab === 'output' && (
           <div className="flex flex-col px-4 py-4 text-xs" role="tabpanel" aria-labelledby="plotter-tab-output" data-plotter-pane="output">
+            {/* Print → cut: the loaded printed sheet, or the next one waiting. */}
+            {printSheet ? (
+              <div
+                className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded border border-[#ff2e9a]/50 bg-[#ff2e9a]/10 px-2 py-1.5 text-[11px]"
+                data-print-sheet="loaded"
+                role="status"
+              >
+                <Scissors size={11} aria-hidden="true" className="text-[#ff2e9a]" />
+                <span className="font-medium text-ink">{tf('Cutting the printed sheet “{label}”', { label: printSheet.label || t('Untitled') })}</span>
+                <span className="text-muted">
+                  · {tf('{n} paths lined up on a {w} × {h} mm mark rectangle', { n: printSheet.sheet.cuts.length, w: printSheet.sheet.markRect.w, h: printSheet.sheet.markRect.h })}
+                  {printSheet.sheet.arms ? ` · ${t('ARMS 4-mark')}` : ''}
+                </span>
+                <div className="flex-1" />
+                <button
+                  type="button"
+                  className="btn py-0.5! px-1.5! text-[10px]!"
+                  onClick={() => {
+                    const prev = printSheet.prev;
+                    setPrintSheet(null);
+                    if (prev) setOpts((o) => ({ ...o, ...prev })); // the operator's own placement and length again
+                    refreshPending();
+                  }}
+                  title={t('Go back to the cut paths on the canvas.')}
+                >
+                  {t('Use canvas cut paths instead')}
+                </button>
+              </div>
+            ) : pendingSheets.length > 0 && (
+              <div
+                className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded border border-accent2/50 bg-accent2/10 px-2 py-1.5 text-[11px]"
+                data-print-sheet="pending"
+                role="status"
+              >
+                <Scissors size={11} aria-hidden="true" className="text-accent2" />
+                <span className="font-medium text-ink">{t('A printed sheet is waiting to be cut')}</span>
+                <span className="text-muted">
+                  · {pendingSheets[0].label || t('Untitled')}
+                  {pendingSheets.length > 1 ? tf(' · {n} more in Printer Manager', { n: pendingSheets.length - 1 }) : ''}
+                </span>
+                <div className="flex-1" />
+                <button
+                  type="button"
+                  className="btn-primary py-0.5! px-1.5! text-[10px]! flex items-center gap-1"
+                  onClick={() => adoptPrintSheet(pendingSheets[0].id)}
+                  title={t('Line the job up on the marks this sheet was printed with.')}
+                >
+                  {t('Cut this sheet')}
+                </button>
+              </div>
+            )}
             <div className="flex items-center justify-between mb-1.5">
               <div>
                 <div className="field-label mb-1">{t('Graphical cut preview')}</div>
@@ -3993,6 +4096,81 @@ export function PlotterDialog() {
 /** Preflight dry-run panel for the Code tab — issue list + plot extents
  *  computed by lintJob, so the operator can sanity-check the job before
  *  it reaches a blade. */
+/* ------------------------------------------------------------------ */
+/* Print → cut hand-off helpers (module scope)                         */
+/* ------------------------------------------------------------------ */
+
+/** A printed sheet loaded for cutting. */
+interface LoadedPrintSheet {
+  jobId: string;
+  label: string;
+  sheet: PrintCutSheet;
+  /** The operator's own placement and material length before the sheet
+   *  lined them up — put back when the sheet is let go of (0.22: placement
+   *  and a document-following length did not exist when the hand-off did). */
+  prev?: Pick<PlotterOptions, 'placement' | 'paperHeightUnits' | 'paperHeightManual' | 'originBottomLeft'>;
+  /** The log kept no cut snapshot (too large) — the paths came from the
+   *  canvas as it is now, right only while the art is unchanged. */
+  fromCanvas: boolean;
+}
+
+/** Machine options lined up on a printed sheet's marks (see
+ *  adoptPrintSheet): a bottom-left origin one mark-rectangle height up, so
+ *  (0, 0) is the lower-left mark, plus the ARMS block when there is one. */
+function withPrintSheet(base: PlotterOptions, sheet?: PrintCutSheet): PlotterOptions {
+  if (!sheet) return base;
+  return {
+    ...base,
+    originBottomLeft: true,
+    paperHeightUnits: paperHeightForMarkRect(sheet.markRect.h, base.unit),
+    // The sheet's contract, said outright (0.22): its length must stick — the
+    // Cutting tab's material length follows the document's height until the
+    // operator types their own — and its paths cut where they were printed,
+    // so the job keeps its page position; placed at the blade it would slide
+    // off its marks.
+    paperHeightManual: true,
+    placement: 'page',
+    ...(sheet.arms ? { arms: sheet.arms } : {}),
+  };
+}
+
+/** Load a logged print as a cut sheet. Null — with a toast saying why —
+ *  when the job is gone, carried no marks, or has no cut paths. The paths
+ *  are the log's own snapshot, else the canvas's current cut paths
+ *  re-placed by the placement the job recorded. */
+function loadPrintSheet(id: string | null): LoadedPrintSheet | null {
+  if (!id) return null;
+  const job = getPrintJob(id);
+  if (!job) {
+    toast.warn(tStatic('That printed sheet is no longer in the print log.'), { title: tStatic('Print then cut') });
+    return null;
+  }
+  const placement = placementOf(job.viewBox, job.opts, job.prep);
+  const sheet = placement
+    ? buildPrintCutSheet(job.cutSnapshot ?? useEditor.getState().cutPaths, job.opts, job.prep, placement)
+    : null;
+  if (!sheet) {
+    toast.warn(tStatic('That print carried no registration marks to line up on.'), { title: tStatic('Print then cut') });
+    return null;
+  }
+  if (sheet.cuts.length === 0) {
+    toast.warn(tStatic('No cut paths were recorded with that sheet.'), { title: tStatic('Print then cut') });
+    return null;
+  }
+  return { jobId: job.id, label: job.label, sheet, fromCanvas: !job.cutSnapshot };
+}
+
+/** What the operator should know about a sheet just loaded. */
+function sheetNotice(loaded: LoadedPrintSheet): string {
+  const parts: string[] = [];
+  if (loaded.fromCanvas) parts.push(tStatic('The log kept no cut snapshot — using the cut paths now on the canvas.'));
+  parts.push(loaded.sheet.arms
+    ? tStatic('ARMS is armed: the marks are read on a Graphtec before cutting.')
+    : tStatic('These marks are not read by ARMS — line the blade up on them by hand.'));
+  if (loaded.sheet.outsideCount > 0) parts.push(tf('{n} cut points lie within 1 mm of the marks.', { n: loaded.sheet.outsideCount }));
+  return parts.join(' ');
+}
+
 function PreflightPanel({ lint, unit }: { lint: LintResult | null; unit: 'mm' | 'in' }) {
   const t = useT();
   if (!lint) return null;
