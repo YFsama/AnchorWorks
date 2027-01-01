@@ -3,7 +3,7 @@
  * proven?", read by the dialog's link strip, the console's connection card
  * and the status-bar chip.
  *
- * Before 0.21 three surfaces each opened the link their own way (the console
+ * Before 0.22 three surfaces each opened the link their own way (the console
  * primed the machine with `IN;FS;VS;`, Send opened it silently, the chip
  * opened it raw) and every one of them called a port that merely OPENED
  * "connected". On a Chinese clone that never answers, the operator had no

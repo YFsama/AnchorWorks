@@ -207,7 +207,7 @@ export function toCanvasCutPreview(result: CanvasCutPreviewResult, settings: Can
   };
 }
 
-/* "Show on canvas" outlives the plotter dialog (0.21): the overlay stays on
+/* "Show on canvas" outlives the plotter dialog (0.22): the overlay stays on
  * the canvas after the dialog closes — the dialog is modal and covers the
  * canvas while open — until the switch goes off. The switch itself is this
  * module flag, read by the dialog when it mounts and written by the dialog's
@@ -220,7 +220,7 @@ export const setCanvasPreviewWanted = (on: boolean): void => { canvasPreviewWant
 /**
  * Overlay geometry for a preview, following the generator's document → machine mapping.
  *
- * With `placement: 'job'` (the default since 0.21) the machine origin sits on
+ * With `placement: 'job'` (the default since 0.22) the machine origin sits on
  * the job's own corner — its lower-left for a bottom-left origin, upper-left
  * for a top-left one, on the far side when mirrored — exactly as
  * plotter.ts `placeJob` puts it: the blade starts where the operator left

@@ -105,7 +105,7 @@ const CUT_STRATEGY_OPTIONS = [
 const PREVIEW_MODES = ['outline', 'code'] as const;
 type PreviewMode = typeof PREVIEW_MODES[number];
 /** Dialog sections. Array order is display order AND the tablist's arrow-key
- *  roaming order. Since 0.21 the first tab is the operator's main line —
+ *  roaming order. Since 0.22 the first tab is the operator's main line —
  *  Cut (connect → see where it cuts → start) — and the former four pages
  *  follow as the advanced surfaces: Output (job and preview), Cut settings,
  *  Calibrate & test, Machine (connection / positioning / setup /
@@ -207,7 +207,7 @@ export function PlotterDialog() {
   const [showStart, setShowStart] = useState(false);
   const [showDims, setShowDims] = useState(false);
   // "Show on canvas": mirror the cut preview onto the main canvas (store
-  // canvasCutPreview, drawn by CutPathLayer). Unlike before 0.21 it stays
+  // canvasCutPreview, drawn by CutPathLayer). Unlike before 0.22 it stays
   // after the dialog closes — the modal covers the canvas while it is open —
   // and is cleared only when the switch goes off (here or on the canvas's
   // own badge). The switch is cutPreview.ts's flag, so both agree.
@@ -1171,7 +1171,7 @@ export function PlotterDialog() {
 
   /** Preflight gate shared by every job send (Send via USB, Start, the
    *  per-layer jobs): ERROR-level lint findings on the exact bytes about to
-   *  ship are shown in the app's own confirm — before 0.21 a raw
+   *  ship are shown in the app's own confirm — before 0.22 a raw
    *  window.confirm carried the linter's wording — and declining opens the
    *  annotated code so the finding can be seen in place. A job that would
    *  run off a known material width is asked about first. */
@@ -2159,7 +2159,7 @@ export function PlotterDialog() {
   /** Open the link through the shared session (plotterConnectSession) — the
    *  ONE way in, for the console's Connect, the ensureLink gate, the main
    *  pane and the status chip. Nothing that changes the machine goes out
-   *  any more: before 0.21 the brand profile's `IN;FS;VS;` was sent here,
+   *  any more: before 0.22 the brand profile's `IN;FS;VS;` was sent here,
    *  and `IN;` can throw away the origin the operator had just set on the
    *  panel. The session opens the line quietly and asks the working area
    *  once (`OH;` / `$130`); a machine that answers is verified at once, one
@@ -3893,7 +3893,7 @@ export function PlotterDialog() {
         <div className="px-4 pb-3 shrink-0">
           {tab !== 'home' && (
             <>
-          {/* One line (the whole sentence is the tooltip): since 0.21 the
+          {/* One line (the whole sentence is the tooltip): since 0.22 the
               machine bar sits above the tabs, and at the 960×600 minimum
               every row counts for the advanced panes' first card. */}
           <div

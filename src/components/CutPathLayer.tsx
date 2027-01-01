@@ -31,7 +31,7 @@ import { t, useI18n, useT } from '../lib/i18n';
  *      dot on every closed path's start;
  *   2. machine origin — crosshair where the machine's (0, 0) sits in the
  *      document: the job's own corner for the default "job at the blade"
- *      placement (0.21), the page corner for "job at its page position" —
+ *      placement (0.22), the page corner for "job at its page position" —
  *      with X / Y arrows along the machine's positive axes (X points left
  *      when mirroring is on; Y points down for a top-left origin, which is
  *      where +Y maps to);
@@ -653,7 +653,7 @@ function drawPreview(
 
 /**
  * The overlay's off switch, on the canvas itself. "Show on canvas" outlives
- * the plotter dialog since 0.21 (the dialog is modal — while it is open the
+ * the plotter dialog since 0.22 (the dialog is modal — while it is open the
  * canvas is behind it), so the canvas has to say what these lines are and
  * take them off again without reopening the dialog. The switch it writes
  * is the dialog's own (cutPreview.ts), so the two never disagree.

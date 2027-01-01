@@ -12,7 +12,7 @@ import { plotterJobMonitor } from '../../lib/plotterJobMonitor';
 import { toast } from '../../lib/toast';
 
 /**
- * The Cut tab — the main line of the Send-to-Plotter dialog since 0.21:
+ * The Cut tab — the main line of the Send-to-Plotter dialog since 0.22:
  * see where it will cut, pick the few settings an ordinary job needs, start.
  * Each control here writes the same PlotterOptions the advanced tabs edit,
  * and the placement picture is drawn from the generator's own mapping, so

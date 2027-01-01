@@ -1005,7 +1005,7 @@ describe('placement and copies survive the prefs round-trip', () => {
     expect(loadPlotterPrefs().opts).toMatchObject({ placement: 'job', copies: 1, copyGapUnits: 5, rows: 1, rowGapUnits: 5 });
   });
 
-  it('a prefs blob from before 0.21 (no placement field) reads as the new default', () => {
+  it('a prefs blob from before 0.22 (no placement field) reads as the new default', () => {
     const { placement: _p, copies: _c, copyGapUnits: _g, materialWidthUnits: _m, ...legacy } = defaultPlotterOptions;
     savePlotterPrefs({ format: 'hpgl', materialId: '', baud: 115200, flowControl: 'none', lastPort: 'COM3', profileId: '', opts: legacy });
     expect(loadPlotterPrefs().opts?.placement).toBe('job');

@@ -9,7 +9,7 @@
  *   ● green   Connected ✔ (answered, or seen moving)
  *   ● red     Could not connect, and why         → Retry / troubleshoot
  *
- * Before 0.21 the bar turned green the moment the OS port opened. On a
+ * Before 0.22 the bar turned green the moment the OS port opened. On a
  * Chinese clone that never answers, that was a lie: at the wrong baud the
  * port opens just the same and nothing reaches the blade. The state comes
  * from plotterConnectSession; the actions are the dialog's.

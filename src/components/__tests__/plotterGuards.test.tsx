@@ -7,7 +7,7 @@
  * reach the operator, the chooser is opened when the shell has Web Serial, the
  * dialog lands on the Machine tab's connection card when nothing got linked,
  * and a chosen port is connected and streamed through without pulling the
- * operator off the tab they were on. Since 0.21 the dialog lands on the Cut
+ * operator off the tab they were on. Since 0.22 the dialog lands on the Cut
  * tab (the main line) with the machine bar on top of every tab; the former
  * pages keep their own footer, which most of these tests drive from the Job &
  * output tab. The Machine tab's card layout (connection card first and never
@@ -352,7 +352,7 @@ describe('PlotterDialog — connect-on-demand link gate', () => {
 
     expect(requestPort).toHaveBeenCalledTimes(1);
     expect(port.open).toHaveBeenCalledTimes(1);
-    // HP-GL machines open at 9600 since 0.21 (115200 was the old one-size default).
+    // HP-GL machines open at 9600 since 0.22 (115200 was the old one-size default).
     expect(port.open.mock.calls[0][0]).toMatchObject({ baudRate: 9600, dataBits: 8, stopBits: 1 });
     const wire = port.text();
     expect(wire.startsWith('OH;')).toBe(true); // one question, then the job

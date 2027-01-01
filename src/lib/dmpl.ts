@@ -23,7 +23,7 @@
  *   @               end of plot
  *
  * Steps are 0.025 mm — 40 per mm, 1016 per inch, the same as HP-GL plotter
- * units. Nothing here has run on a DM/PL board yet (0.21.0): the output is
+ * units. Nothing here has run on a DM/PL board yet (0.22.0): the output is
  * built from those documents and labelled unverified wherever the UI shows it.
  *
  * This module is the single lexer; the generator (plotter.ts), the

@@ -1,7 +1,7 @@
 import { test, expect, type Locator, type Page } from './fixtures';
 import * as fs from 'node:fs';
 
-// The cutter main line (2026-12, 0.21): connect → see where it cuts → start.
+// The cutter main line (2026-12, 0.22): connect → see where it cuts → start.
 // Walked end to end on the running app with the built-in virtual plotter —
 // a cutter that answers like a real one and never reaches a serial port:
 //

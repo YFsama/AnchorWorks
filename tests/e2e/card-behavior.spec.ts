@@ -519,7 +519,7 @@ const BATCH2: CardCase[] = [
   {
     id: 'Send to Plotter', dialog: 'Send to Plotter / Cutter', via: { palette: 'Send to Plotter…' },
     // High-risk card: Cancel remains the ONLY touched action. The 2026-11
-    // reorg split the flat 17-input form into Machine / Cut / Output tabs; 0.21
+    // reorg split the flat 17-input form into Machine / Cut / Output tabs; 0.22
     // put a main line in front: the Cutting tab (machine bar, placement
     // picture, Start cut) is the landing tab, connected or not, and the four
     // former pages follow it. The custom step proves the tablist lands on

@@ -205,7 +205,7 @@ describe('i18n dictionary integrity (static)', () => {
 // ---------------------------------------------------------------------------
 // Plotter terminology — one Chinese word per thing.
 //
-// Before 0.21 the cutter was 绘图仪 / 切割机 / 刻字机 / 刻绘机 depending on
+// Before 0.22 the cutter was 绘图仪 / 切割机 / 刻字机 / 刻绘机 depending on
 // which screen you were on, "blade offset" was 刀尖偏摆 or 刀偏, blade force
 // was 刀压 or 压力, and "dialect" was 方言. An operator reading the Chinese UI
 // could not tell whether four words meant four things. Every zhDict entry the

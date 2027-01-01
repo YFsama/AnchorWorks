@@ -439,7 +439,7 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     expectNoPlotterErrors(errors);
   });
 
-  test('⑤ "Show on canvas": the store preview fills while on, clears when switched off — and outlives the dialog (0.21), with the canvas badge as its off switch', async ({ page }) => {
+  test('⑤ "Show on canvas": the store preview fills while on, clears when switched off — and outlives the dialog (0.22), with the canvas badge as its off switch', async ({ page }) => {
     const errors = attachErrors(page);
     await setupSession(page);
     expect(await readCanvasPreview(page)).toBeNull(); // nothing triggers it before the switch
@@ -510,7 +510,7 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     for (let i = 0; i < 10; i++) rects.push([-330 + (i % 5) * 135, -110 + Math.floor(i / 5) * 120, 110, 90]);
     await setupSession(page, rects);
     const dialog = await openPlotter(page);
-    // The legacy footer's Send via USB lives on Job & output since 0.21 (the Cutting tab has Start cut).
+    // The legacy footer's Send via USB lives on Job & output since 0.22 (the Cutting tab has Start cut).
     await dialog.locator('#plotter-tab-output').click();
 
     await footer(dialog, 'Send via USB').click();

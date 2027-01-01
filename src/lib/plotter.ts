@@ -63,7 +63,7 @@ export interface PlotterOptions {
    *   'page' — the job keeps its place on the document: the page corner is
    *            the origin and `paperHeightUnits` is the page height that
    *            flips Y for a bottom-left origin (print-and-cut, page-true work).
-   *  Undefined reads as 'job' for a prefs blob written before 0.21 only when
+   *  Undefined reads as 'job' for a prefs blob written before 0.22 only when
    *  it carries no marker; `defaultPlotterOptions` sets it explicitly. */
   placement?: 'job' | 'page';
   /** Width of the loaded material in the output unit; 0 / undefined = not
@@ -1044,7 +1044,7 @@ export function postProcess(
  *
  * It is cut where a job would be: under job placement (the default) its
  * corner sits on the origin — at the blade —, under page placement 10 mm in
- * from the origin. (Before 0.21 it went 10 mm in from the far end of the
+ * from the origin. (Before 0.22 it went 10 mm in from the far end of the
  * page: with a 297 mm material, a 270 mm trip up the sheet for a 20 mm
  * square.) And like every *Calibrate & test* pattern it never resets the
  * machine (`IN;`, which on an HP-GL plotter throws away the origin set on

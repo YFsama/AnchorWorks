@@ -323,7 +323,7 @@ describe('canvasCutPreview store slice', () => {
   });
 });
 
-describe("previewGeometry — 'job' placement (the default since 0.21)", () => {
+describe("previewGeometry — 'job' placement (the default since 0.22)", () => {
   // Artwork drawn well away from the page corner, as it usually is.
   const ART = outline('art', [[120, 150], [220, 150], [220, 250], [120, 250], [120, 150]]);
   const job = (over: Partial<CanvasCutPreview> = {}): CanvasCutPreview => ({

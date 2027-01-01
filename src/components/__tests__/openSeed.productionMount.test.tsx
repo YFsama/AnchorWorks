@@ -199,7 +199,7 @@ describe('open-time seeding under the production (conditional) mount', () => {
   describe('Plotter', () => {
     it('lands on Cut (the main line) whether or not a plotter is linked', () => {
       // 2026-11 rework: the preview is what the dialog opened on in both cases.
-      // 0.21: the main line — placement picture, material, Start — with the
+      // 0.22: the main line — placement picture, material, Start — with the
       // machine bar on top; the former preview page is one tab to the right.
       const link = getSharedPlotterLink();
       const realStatus = link.status;

@@ -226,6 +226,11 @@ test('③ print then cut: marks on, ARMS rule fixed, the printed sheet is handed
 
   const plotter = plotterDialog(page);
   await expect(plotter).toBeVisible({ timeout: 10_000 });
+  // 0.22: the dialog lands on the Cutting tab, and a handed-over sheet pins
+  // page placement there — its paths cut where they were printed, never at
+  // the blade. The sheet's own card is on Job & output.
+  await expect(plotter.locator('[data-testid="plotter-placement"]')).toHaveAttribute('data-placement-mode', 'page');
+  await plotter.locator('#plotter-tab-output').click();
   const sheet = plotter.locator('[data-print-sheet="loaded"]');
   await expect(sheet).toBeVisible();
   await expect(sheet).toContainText('Cutting the printed sheet');

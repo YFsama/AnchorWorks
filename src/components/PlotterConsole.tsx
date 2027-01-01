@@ -490,7 +490,7 @@ export function PlotterConsole(props: PlotterConsoleProps) {
         });
         return;
       }
-      // Nothing primes the machine at connect any more (0.21): the profile's
+      // Nothing primes the machine at connect any more (0.22): the profile's
       // `IN;FS;VS;` used to go out here, and `IN;` can throw away the origin
       // the operator set on the panel. It is a button now ("Reset machine").
       // The session has already asked the working area once; log what that

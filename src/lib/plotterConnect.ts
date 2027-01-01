@@ -37,7 +37,7 @@ export function defaultBaudFor(format: 'gcode' | 'hpgl', profileId?: string): nu
 
 /**
  * Baud to start a session with. A rate the operator picked themselves is
- * kept whatever it is. One saved by an older build is not: before 0.21 the
+ * kept whatever it is. One saved by an older build is not: before 0.22 the
  * dialog defaulted to 115200 for every machine, so an HP-GL setup that still
  * carries exactly that number (and no profile that asks for it) is almost
  * certainly the old default rather than a choice — and a clone spoken to at

@@ -2,7 +2,7 @@
  * The main line of the Send-to-Plotter dialog: connect (the machine bar
  * above), SEE where it will cut, pick a material, start.
  *
- * Before 0.21 the dialog opened on a page of ~40 controls (code views,
+ * Before 0.22 the dialog opened on a page of ~40 controls (code views,
  * colour toggles, weed grids, bridges) and the connection lived three tabs
  * away. This pane is what an operator needs for an ordinary job and nothing
  * else; everything that was there still is, one tab to the right. Each

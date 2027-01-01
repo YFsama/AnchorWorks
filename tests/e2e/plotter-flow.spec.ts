@@ -2,7 +2,7 @@ import { test, expect, type Locator, type Page } from './fixtures';
 import * as fs from 'node:fs';
 
 // Plotter dialog workflow (2026-11, Impl-A; re-anchored on the Cutting tab in
-// 2026-12, 0.21): "connect → see where it cuts → test cut → send" and
+// 2026-12, 0.22): "connect → see where it cuts → test cut → send" and
 // "check the preview" are the two real jobs of this card, so the spec drives
 // exactly those, on the running app:
 //
@@ -446,7 +446,7 @@ test.describe('plotter dialog workflow', () => {
   // paths), both reproduced on the real wire and since fixed in plotter.ts:
   // the canvas BACKGROUND rect flattened into a NaN polyline, and fabric's
   // space-separated matrix() rejected so every object's position was dropped.
-  // Kept as the regression test for both — read against the 0.21 placement:
+  // Kept as the regression test for both — read against the 0.22 placement:
   // the job is translated onto the machine origin ("job at the blade"), so
   // what the wire must keep is the job's SIZE, not its page position.
   test('canvas-mode job keeps the object geometry and carries no non-finite coordinates (plotter.ts)', async ({ page }) => {
@@ -488,7 +488,7 @@ test.describe('plotter dialog workflow', () => {
     const measure = async (w: number, h: number) => {
       await setupSession(page, [[-w / 2, -h / 2, w, h]]);
       const dialog = await openPlotter(page);
-      await dialog.locator('#plotter-tab-output').click(); // the classic preview lives on Job & output since 0.21
+      await dialog.locator('#plotter-tab-output').click(); // the classic preview lives on Job & output since 0.22
       const m = await dialog.locator('svg[aria-label="Cut preview"]').evaluate(async (node) => {
         const svg = node as unknown as SVGSVGElement;
         const clone = svg.cloneNode(true) as SVGSVGElement;
