@@ -260,7 +260,7 @@ docker run --rm \
 ```
 
 Output (`out-win/`):
-- `Anchorworks_0.21.1_x64-setup.exe` (~5.7 MB) — NSIS installer
+- `Anchorworks_0.21.1_x64-setup.exe` (~5.6 MB) — NSIS installer
 - `Anchorworks_0.21.1_x64-setup.exe.sig` — updater-side minisign
 - `anchorworks.exe` (~17 MB) — portable PE32+ binary
 - `latest-windows.json` — updater manifest for Windows
