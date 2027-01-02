@@ -4,7 +4,7 @@ import {
   Redo2, Copy, Trash2, Group, Ungroup, MousePointerClick, ChevronsUp, ChevronUp, ChevronDown,
   ChevronsDown, Plus, Minus, Maximize2, Bug, Settings2, Keyboard, HelpCircle, Sparkles, BookOpen,
   Wand2, Palette, AlignCenter, Grid3X3, Ruler, SunMoon, Type, RotateCw, RotateCcw, Star, Download,
-  ImageDown,
+  ImageDown, FileArchive,
   type LucideIcon,
   } from 'lucide-react';
 import { useEditor } from '../store/editor';
@@ -118,7 +118,7 @@ import {
 import { getCanvas } from '../lib/canvasEngine';
 import { canInstall, subscribeInstallAvailability, promptInstall } from '../lib/pwaInstall';
 import { nestSelection } from '../lib/alignDistribute';
-import { getFormat } from '../lib/formats';
+import { getFormat, PRINT_CUT_PACKAGE_ACCEPT } from '../lib/formats';
 import { toast } from '../lib/toast';
 import { showConfirm } from '../lib/confirm';
 import { setOutlineMode, isOutlineMode } from '../lib/outlineView';
@@ -446,6 +446,22 @@ export function CommandPalette({
       input.addEventListener('change', () => {
         const f = input.files?.[0];
         if (f) void Promise.resolve(getFormat('pdf')?.import?.(f)).catch(() => { /* importer toasts */ });
+        input.remove();
+      });
+        document.body.appendChild(input);
+        input.click();
+    } },
+    // Print-cut package (印切包): the zip, or the files out of one picked
+    // together — placed at true size with its cut lines as cut paths.
+    { id: 'file.importPrintCutPackage', label: t('Import Print-cut Package…'), category: t('File'), keywords: 'zip print cut package label sheet artwork cut lines 印切包 import', icon: FileArchive, run: () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.multiple = true;
+      input.accept = PRINT_CUT_PACKAGE_ACCEPT;
+      input.style.display = 'none';
+      input.addEventListener('change', () => {
+        const files = Array.from(input.files ?? []);
+        if (files.length) void import('../lib/printCutPackageImport').then((m) => m.importPrintCutPackageFiles(files)).catch(() => { /* importer toasts */ });
         input.remove();
       });
       document.body.appendChild(input);

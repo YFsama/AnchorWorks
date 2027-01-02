@@ -561,6 +561,10 @@ const MAX_NAMED_FILES = 3;
 /** `.vstudio.json` / `.awk.json` by name — enough to order a drop; the content decides what opens. */
 const PROJECT_FILE_NAME = /\.(vstudio|awk)\.json$/i;
 
+/** File names a print-cut package (印切包) is known by — enough to decide
+ *  whether a drop is worth checking against the package layout at all. */
+const PACKAGE_NAMES = new Set(['cut.svg', 'print-cut.svg', 'manifest.json', 'readme.txt', 'print.png', 'cut.dxf']);
+
 /** `"a.png", "b.svg"` — at most three names, an ellipsis standing in for the rest. */
 function quoteNames(files: File[]): string {
   const shown = files.slice(0, MAX_NAMED_FILES).map((f) => `"${f.name}"`).join(', ');
@@ -612,7 +616,29 @@ export async function importDroppedFiles(
   // A saved project in the drop opens first, so the other files land inside
   // the project it opens instead of in the design that project replaces.
   const ordered = [...files].sort((a, b) => Number(PROJECT_FILE_NAME.test(b.name)) - Number(PROJECT_FILE_NAME.test(a.name)));
-  for (const f of ordered) {
+  // The files out of a print-cut package (印切包), dropped together, are one
+  // package — not one import each: the sheet image would come in at the
+  // wrong size and the cut SVG as plain paths. The zip itself goes through
+  // the format registry like any other file. A cheap name check first, so
+  // an ordinary drop never loads the package modules.
+  let rest = ordered;
+  const loose = ordered.filter((f) => !isDroppedFolder(f) && fileExt(f.name) !== 'zip');
+  const looseNames = loose.map((f) => (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name);
+  if (loose.length && looseNames.some((n) => PACKAGE_NAMES.has(n.slice(n.lastIndexOf('/') + 1).toLowerCase()))) {
+    const { looksLikePrintCutPackage } = await import('./printCutPackage');
+    if (looksLikePrintCutPackage(looseNames)) {
+      rest = ordered.filter((f) => !loose.includes(f));
+      try {
+        const { importPrintCutPackageFiles } = await import('./printCutPackageImport');
+        if (await importPrintCutPackageFiles(loose)) imported += loose.length;
+        else failed.push(...loose);
+      } catch (err) {
+        failed.push(...loose);
+        logger.error('io', `print-cut package import failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  for (const f of rest) {
     if (isDroppedFolder(f)) { folders.push(f); continue; }
     const ext = fileExt(f.name);
     // Honour the format registry so drag-drop for newly-registered formats

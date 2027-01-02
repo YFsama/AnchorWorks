@@ -1107,27 +1107,76 @@ export function generateWeedLines(
 /* Path flattening helpers                                       */
 /* ============================================================ */
 
+/* One number of a path `d` string: optional sign, digits with an optional
+ * fraction, optional exponent. Sticky — matched at a known offset. */
+const PATH_NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y;
+
 /**
- * Flatten an SVG path `d` string to polylines (mm-space). Used by the
- * contour generator to convert fabric path objects into something
- * offsetPolyline can chew on.
+ * Split a path `d` string into command letters and numbers. Arc flags are
+ * the reason this is not one global regex: SVG lets the two flags run into
+ * the next number (`A5 5 0 0110 10` — large-arc 0, sweep 1, x 10), and a
+ * number regex would swallow `0110` whole. Each arc flag is exactly one
+ * character, `0` or `1`, so they are cut out by position.
+ */
+export function tokenizeSvgPath(d: string): string[] {
+  const out: string[] = [];
+  let cmd = '';
+  // Index of the argument inside the current command's parameter set.
+  let arg = 0;
+  let i = 0;
+  while (i < d.length) {
+    const ch = d[i];
+    if (ch === ' ' || ch === ',' || ch === '\t' || ch === '\n' || ch === '\r') { i++; continue; }
+    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) {
+      cmd = ch;
+      arg = 0;
+      out.push(ch);
+      i++;
+      continue;
+    }
+    const isArcFlag = (cmd === 'A' || cmd === 'a') && (arg === 3 || arg === 4);
+    if (isArcFlag && (ch === '0' || ch === '1')) {
+      out.push(ch);
+      arg++;
+      i++;
+      continue;
+    }
+    PATH_NUMBER.lastIndex = i;
+    const m = PATH_NUMBER.exec(d);
+    if (!m || m.index !== i) { i++; continue; } // stray character — skip it
+    out.push(m[0]);
+    arg++;
+    i += m[0].length;
+  }
+  return out;
+}
+
+/**
+ * Flatten an SVG path `d` string to polylines. Used by the contour
+ * generator to convert fabric path objects into something offsetPolyline
+ * can chew on, and by the print-cut package importer, which reads cut
+ * lines straight out of an SVG file.
  *
- * Recognises M / L / H / V / C / Q / Z (absolute + relative). Arc
- * commands are not flattened — the user should resolve arcs to cubics
- * before generating a contour. (Anchorworks' export pipeline emits no
- * raw arcs, so in practice this never bites.)
+ * Recognises every command — M / L / H / V / C / S / Q / T / A / Z, absolute
+ * and relative. Arcs are sampled to the tolerance (see `flattenArc`), so a
+ * postage-stamp edge written as `A0.95 0.95 …` comes out round instead of
+ * collapsing into its endpoints. The units are whatever the `d` string uses;
+ * `tolerance` is in the same units.
  */
 export function flattenSvgPath(
   d: string,
   tolerance = 0.5,
 ): Array<{ points: Array<[number, number]>; closed: boolean }> {
-  const tokens = d.match(/[a-zA-Z]|-?\d*\.?\d+(?:e[-+]?\d+)?/g) ?? [];
+  const tokens = tokenizeSvgPath(d);
   const out: Array<{ points: Array<[number, number]>; closed: boolean }> = [];
   let cur: [number, number] = [0, 0];
   let start: [number, number] = [0, 0];
   let cmd = '';
   let line: Array<[number, number]> = [];
   let i = 0;
+  // The previous curve's second control point — what S / T reflect.
+  let cubicCtrl: [number, number] | null = null;
+  let quadCtrl: [number, number] | null = null;
   const flush = (closed = false) => {
     if (line.length >= 2) out.push({ points: line, closed });
     line = [];
@@ -1145,45 +1194,137 @@ export function flattenSvgPath(
       start = [...cur];
       flush();
       line.push([...cur]);
+      cubicCtrl = quadCtrl = null;
       cmd = rel ? 'l' : 'L';
     } else if (C === 'L') {
       const x = num(), y = num();
       cur = rel ? [cur[0] + x, cur[1] + y] : [x, y];
       line.push([...cur]);
+      cubicCtrl = quadCtrl = null;
     } else if (C === 'H') {
       const x = num();
       cur = [rel ? cur[0] + x : x, cur[1]];
       line.push([...cur]);
+      cubicCtrl = quadCtrl = null;
     } else if (C === 'V') {
       const y = num();
       cur = [cur[0], rel ? cur[1] + y : y];
       line.push([...cur]);
-    } else if (C === 'C') {
-      const x1 = num(), y1 = num();
+      cubicCtrl = quadCtrl = null;
+    } else if (C === 'C' || C === 'S') {
+      // C carries both control points; S only the second.
+      const x1 = C === 'C' ? num() : 0, y1 = C === 'C' ? num() : 0;
       const x2 = num(), y2 = num();
       const x = num(), y = num();
-      const p1: [number, number] = rel ? [cur[0] + x1, cur[1] + y1] : [x1, y1];
       const p2: [number, number] = rel ? [cur[0] + x2, cur[1] + y2] : [x2, y2];
       const p3: [number, number] = rel ? [cur[0] + x, cur[1] + y] : [x, y];
+      // S has no first control point of its own: it mirrors the previous
+      // curve's, or starts tangent from the current point.
+      const p1: [number, number] = C === 'S'
+        ? (cubicCtrl ? [2 * cur[0] - cubicCtrl[0], 2 * cur[1] - cubicCtrl[1]] : [...cur])
+        : rel ? [cur[0] + x1, cur[1] + y1] : [x1, y1];
       flattenCubic(cur, p1, p2, p3, tolerance, line);
       cur = p3;
-    } else if (C === 'Q') {
-      const x1 = num(), y1 = num();
+      cubicCtrl = p2;
+      quadCtrl = null;
+    } else if (C === 'Q' || C === 'T') {
+      const x1 = C === 'Q' ? num() : 0, y1 = C === 'Q' ? num() : 0;
       const x = num(), y = num();
-      const p1: [number, number] = rel ? [cur[0] + x1, cur[1] + y1] : [x1, y1];
       const p2: [number, number] = rel ? [cur[0] + x, cur[1] + y] : [x, y];
+      const p1: [number, number] = C === 'T'
+        ? (quadCtrl ? [2 * cur[0] - quadCtrl[0], 2 * cur[1] - quadCtrl[1]] : [...cur])
+        : rel ? [cur[0] + x1, cur[1] + y1] : [x1, y1];
       flattenQuadratic(cur, p1, p2, tolerance, line);
       cur = p2;
+      quadCtrl = p1;
+      cubicCtrl = null;
+    } else if (C === 'A') {
+      const rx = Math.abs(num()), ry = Math.abs(num());
+      const rot = num(), large = num(), sweep = num();
+      const x = num(), y = num();
+      const to: [number, number] = rel ? [cur[0] + x, cur[1] + y] : [x, y];
+      flattenArc(cur, rx, ry, rot, large !== 0, sweep !== 0, to, tolerance, line);
+      cur = [...to];
+      cubicCtrl = quadCtrl = null;
     } else if (C === 'Z') {
       line.push([start[0], start[1]]);
       cur = [...start];
       flush(true);
+      cubicCtrl = quadCtrl = null;
     } else {
       i++; // unknown — skip a single token to avoid infinite loop
     }
   }
   flush();
   return out;
+}
+
+/**
+ * One endpoint arc (SVG `A`) sampled into `out`, after the endpoint →
+ * centre construction of SVG F.6.5. Zero radii make it a straight line and
+ * an arc whose ends coincide adds nothing — the SVG rules.
+ *
+ * The sampling step keeps the chord error of the true arc within `tol`: a
+ * segment spanning θ on a circle of radius r misses by r(1 − cos θ/2). The
+ * step is also capped at 90°, so a long arc around a big radius is still
+ * sampled finely enough for its curvature to show.
+ */
+/** Points one arc is sampled to at most (see `flattenArc`). */
+export const MAX_ARC_STEPS = 4096;
+
+function flattenArc(
+  from: [number, number], rx: number, ry: number, rotDeg: number,
+  largeArc: boolean, sweep: boolean, to: [number, number],
+  tol: number, out: Array<[number, number]>,
+): void {
+  if (rx === 0 || ry === 0) { out.push([to[0], to[1]]); return; }
+  if (from[0] === to[0] && from[1] === to[1]) return;
+  const phi = (rotDeg * Math.PI) / 180;
+  const cosPhi = Math.cos(phi), sinPhi = Math.sin(phi);
+  const dx = (from[0] - to[0]) / 2, dy = (from[1] - to[1]) / 2;
+  const x1p = cosPhi * dx + sinPhi * dy;
+  const y1p = -sinPhi * dx + cosPhi * dy;
+  // F.6.6 — radii too small for the endpoints are scaled up to fit.
+  let a = rx, b = ry;
+  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (lambda > 1) {
+    const s = Math.sqrt(lambda);
+    a = rx * s;
+    b = ry * s;
+  }
+  const sign = largeArc !== sweep ? 1 : -1;
+  const num = a * a * b * b - a * a * y1p * y1p - b * b * x1p * x1p;
+  const den = a * a * y1p * y1p + b * b * x1p * x1p;
+  const coef = den === 0 ? 0 : sign * Math.sqrt(Math.max(0, num / den));
+  const cxp = coef * ((a * y1p) / b);
+  const cyp = coef * (-(b * x1p) / a);
+  const cx = cosPhi * cxp - sinPhi * cyp + (from[0] + to[0]) / 2;
+  const cy = sinPhi * cxp + cosPhi * cyp + (from[1] + to[1]) / 2;
+  // F.4.1 — the sweep between two unit-scaled radius vectors, signed by
+  // which side of the first the second lies on.
+  const angleBetween = (ux: number, uy: number, vx: number, vy: number): number => {
+    const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    const dot = len === 0 ? 1 : (ux * vx + uy * vy) / len;
+    const theta = Math.acos(Math.min(1, Math.max(-1, dot)));
+    return ux * vy - uy * vx < 0 ? -theta : theta;
+  };
+  const ux = (x1p - cxp) / a, uy = (y1p - cyp) / b;
+  const vx = (-x1p - cxp) / a, vy = (-y1p - cyp) / b;
+  const theta1 = angleBetween(1, 0, ux, uy);
+  let dTheta = angleBetween(ux, uy, vx, vy);
+  if (!sweep && dTheta > 0) dTheta -= 2 * Math.PI;
+  else if (sweep && dTheta < 0) dTheta += 2 * Math.PI;
+  const rMax = Math.max(a, b);
+  const tolSafe = Math.min(Math.max(tol, 1e-9), rMax * 0.5);
+  const maxStep = Math.min(2 * Math.acos(1 - tolSafe / rMax), Math.PI / 2);
+  // The cap keeps a radius of kilometres from asking for a billion points:
+  // 4096 steps still hold an absurd circle to a chord error of r × 3e-7.
+  const steps = Math.min(MAX_ARC_STEPS, Math.max(4, Math.ceil(Math.abs(dTheta) / maxStep)));
+  for (let s = 1; s <= steps; s++) {
+    const t = theta1 + (dTheta * s) / steps;
+    const ex = a * Math.cos(t), ey = b * Math.sin(t);
+    out.push([cx + cosPhi * ex - sinPhi * ey, cy + sinPhi * ex + cosPhi * ey]);
+  }
 }
 
 function flattenCubic(

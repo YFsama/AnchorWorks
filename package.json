@@ -69,6 +69,7 @@
     "@tauri-apps/plugin-updater": "^2.14.1",
     "clsx": "^2.1.1",
     "fabric": "^7.4.0",
+    "fflate": "^0.8.4",
     "fontkit": "^2.0.4",
     "jspdf": "^4.2.1",
     "lucide-react": "^1.64.0",
@@ -83,6 +84,7 @@
     "@axe-core/playwright": "^4.14.0",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.64.1",
+    "@tailwindcss/postcss": "^4.3.3",
     "@tauri-apps/cli": "^2.12.4",
     "@types/fontkit": "^2.0.9",
     "@types/node": "^24.19.2",
@@ -106,8 +108,7 @@
     "vite": "^8.3.5",
     "vite-plugin-pwa": "^2.0.0",
     "vitest": "^5.0.5",
-    "wait-on": "^9.5.1",
-    "@tailwindcss/postcss": "^4.3.3"
+    "wait-on": "^9.5.1"
   },
   "overrides": {
     "@rolldown/plugin-babel": {

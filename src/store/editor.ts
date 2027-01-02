@@ -1,6 +1,20 @@
 import { create } from 'zustand';
 import type { DocSettings, FillStroke, LayerInfo, ToolId, ShadowSettings, Artboard } from '../types';
+import type { PrintOptions } from '../lib/printPage';
+import type { PrintPrep } from '../lib/printPrep';
 import { DEFAULT_BRUSH_PRESET, type BrushPresetId } from '../lib/brushPresets';
+
+/**
+ * Print dialog setup handed over by another surface — today the print-cut
+ * package importer, which leaves the package's sheet in the dialog at 1:1
+ * with no margins. The Print dialog applies it when it opens and clears it.
+ */
+export interface PrintPreset {
+  opts: PrintOptions;
+  prep?: PrintPrep;
+  /** Open with the Print Prep section unfolded. */
+  openPrep?: boolean;
+}
 
 /**
  * Vinyl-cutter geometry. Lives parallel to the canvas content, NOT as a
@@ -279,6 +293,12 @@ interface EditorState {
   plotterPrintJobId: string | null;
   setPlotterPrintJobId: (id: string | null) => void;
 
+  // Print dialog setup handed over by the print-cut package importer (see
+  // PrintPreset). Consumed (and cleared) by the Print dialog on open.
+  // Transient, never persisted.
+  printPreset: PrintPreset | null;
+  setPrintPreset: (p: PrintPreset | null) => void;
+
   // User guides — persistent ruler-dragged guide lines (scene-space position).
   // `axis: 'h'` is a horizontal line varying in Y; 'v' is vertical varying in X.
   // `guideDrag` holds the live drag preview while pulling a new guide off a ruler.
@@ -463,6 +483,8 @@ export const useEditor = create<EditorState>((set) => ({
   setCanvasCutPreview: (p) => set({ canvasCutPreview: p }),
   plotterPrintJobId: null,
   setPlotterPrintJobId: (id) => set({ plotterPrintJobId: id }),
+  printPreset: null,
+  setPrintPreset: (p) => set({ printPreset: p }),
 
   userGuides: loadGuides(),
   guidesLocked: false,

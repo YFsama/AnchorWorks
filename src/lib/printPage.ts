@@ -30,6 +30,12 @@ export const PAGE_DIMS_MM: Record<BuiltInPageSize, [number, number]> = {
   Legal: [216, 356],
 };
 
+/** `pageSize` of a page that is none of the built-ins and no printer's own:
+ *  the print-cut package importer leaves the package's sheet selected under
+ *  this id, its millimetres in `pageMm`, and the Print dialog lists it as a
+ *  row of its own. */
+export const PACKAGE_SHEET_PAGE_ID = 'print-cut-sheet';
+
 export function isBuiltInPageSize(size: string): size is BuiltInPageSize {
   return Object.prototype.hasOwnProperty.call(PAGE_DIMS_MM, size);
 }

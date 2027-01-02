@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { X, Printer, ChevronRight, ChevronDown, FileText, RefreshCw, Settings2, Scissors } from 'lucide-react';
 import { useEditor } from '../store/editor';
-import { PAGE_DIMS_MM, printCanvas, type BuiltInPageSize, type PrintOptions, type PrintPlacement } from '../lib/printer';
+import { PACKAGE_SHEET_PAGE_ID, PAGE_DIMS_MM, printCanvas, type BuiltInPageSize, type PrintOptions, type PrintPlacement } from '../lib/printer';
 import { exportPDFReal } from '../lib/io2';
 import { defaultPrintPrep, hasPrep, prepMarkMarginMm, type PrintPrep } from '../lib/printPrep';
 import { REG_MARK_DEFAULTS, resolveRegMarkSpec, type RegMarkStyle } from '../lib/regMarkGeometry';
@@ -104,6 +104,7 @@ export function PrintDialog() {
   const t = useT();
   const open = useEditor(s => s.showPrint);
   const openPrep = useEditor(s => s.openPrintPrep);
+  const printPreset = useEditor(s => s.printPreset);
   const cutPaths = useEditor(s => s.cutPaths);
   // The dialog used to reset on every open — unlike the Plotter dialog,
   // which keeps a dialled-in setup. Settings now round-trip through
@@ -140,6 +141,15 @@ export function PrintDialog() {
     setPrepOpen(true);
     useEditor.getState().setModal('openPrintPrep', false);
   }
+  // A print-cut package import hands over the package's sheet — its page,
+  // 1:1, no margins, no prep — and opens the dialog on it. The same
+  // render-time hand-off `openPrintPrep` uses above: applied once, on open.
+  if (open && printPreset) {
+    useEditor.getState().setPrintPreset(null);
+    setOpts(printPreset.opts);
+    if (printPreset.prep) { setPrep(printPreset.prep); setRegMarkCustom(false); }
+    if (printPreset.openPrep) setPrepOpen(true);
+  }
 
   // Spooler view for the picked printer's status line — read once per open
   // (and on Refresh); no polling, the dialog is not a monitor.
@@ -174,12 +184,17 @@ export function PrintDialog() {
 
   const profile = profileId ? profiles.find((p) => p.id === profileId) ?? null : null;
   const hardware = maxHardwareMarginMm(profile);
-  // Page sizes: the built-ins plus whatever the picked printer brings. A
-  // dozen rows at most — computed, not memoised (React Compiler refuses a
-  // manual memo over state-derived object members).
-  const pageRows: PageRow[] = profile && profile.paperSizes.length
-    ? [...BUILTIN_ROWS, ...profile.paperSizes.map<PageRow>((s) => ({ id: s.id, label: s.name, w: s.w, h: s.h, custom: true }))]
-    : BUILTIN_ROWS;
+  // Page sizes: the built-ins, whatever the picked printer brings, and the
+  // print-cut package's sheet while it is the selected page. A dozen rows at
+  // most — computed, not memoised (React Compiler refuses a manual memo over
+  // state-derived object members).
+  const pageRows: PageRow[] = [
+    ...BUILTIN_ROWS,
+    ...(profile && profile.paperSizes.length ? profile.paperSizes.map<PageRow>((s) => ({ id: s.id, label: s.name, w: s.w, h: s.h, custom: true })) : []),
+    ...(opts.pageSize === PACKAGE_SHEET_PAGE_ID && opts.pageMm
+      ? [{ id: PACKAGE_SHEET_PAGE_ID, label: `${fmtNum(opts.pageMm[0])} × ${fmtNum(opts.pageMm[1])} mm · ${t('package sheet')}`, w: opts.pageMm[0], h: opts.pageMm[1], custom: true }]
+      : []),
+  ];
 
   const normalizedPageQuery = pageQuery.trim().toLowerCase();
   const filteredPageSizes: PageRow[] = normalizedPageQuery

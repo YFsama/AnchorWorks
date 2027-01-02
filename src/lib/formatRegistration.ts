@@ -270,4 +270,23 @@ export function registerBuiltInFormats(): void {
       }
     },
   });
+
+  // Print-cut package — the zip a design pipeline hands over for print then
+  // cut (the printed sheet plus its cut lines). Import only. Registered as
+  // the 'zip' extension so drag-drop and the "Supported:" hint find it.
+  registerFormat({
+    id: 'print-cut-package',
+    label: t('Print-cut package'),
+    ext: 'zip',
+    mime: 'application/zip',
+    mode: 'import',
+    category: 'Print & cut',
+    keywords: 'zip print cut package label sheet artwork cut lines 印切包 import',
+    description: t('A zip with a printed sheet and its cut lines — placed at true size, cut lines as cut paths, the Print dialog preset for the sheet.'),
+    import: async (input) => {
+      if (typeof input === 'string') return; // binary-only — needs a File
+      const { importPrintCutPackageFiles } = await import('./printCutPackageImport');
+      if (!(await importPrintCutPackageFiles([input]))) return false;
+    },
+  });
 }

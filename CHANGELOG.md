@@ -6,6 +6,57 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — print-cut package import (印切包)
+
+- **A design pipeline's print-cut package opens in one step** — the zip of
+  printed sheets plus the cut lines that match them, dropped on the window,
+  picked by `File → Import → Import Print-cut Package…`, found in the
+  command palette, or opened with `Ctrl/Cmd+O`. The document becomes the
+  package's sheet with one artboard for it; the artwork lands at true size
+  and locked in place (the cut lines count from where it sits); the cut
+  lines become cut paths — never canvas objects, so nothing of them prints —
+  and the Print dialog opens on that sheet: its page, *Actual size*, no
+  margin, no prep. `printCutPackage.ts` reads, `printCutPackageImport.ts`
+  places; `zip` is a registered import format (`fflate`, new dependency).
+- **The package is read by `manifest.json` when there is one** (format
+  `print-cut-package`, v2: sheet, pages and their files, DPI, cut kind,
+  per-item boxes and `pathId`s), and from `README.txt` and the SVG
+  conventions when there is not (the v1 packages): `Page-NNN/Print.png` +
+  `Cut.svg`, 1 user unit = 1 mm, sheet origin top-left, "N 页" with shared
+  folders spread over the pages they cover. The cut layer's name gives the
+  kind — `CutContour` through, `PerfCutContour` kiss, `PerfCut` perforating —
+  and a README or manifest that says 半切 turns the generic name into
+  kiss-cuts. With no named layer the magenta-stroked paths are taken, then
+  (in a file with no Print layer) every path. Shapes under a `Print` layer
+  are never cut lines. Transforms on the way down and the viewBox → page
+  mapping are applied; `path`/`polygon`/`polyline`/`line`/`rect` (rounded
+  corners included)/`circle`/`ellipse` all read.
+- **`flattenSvgPath` reads `A`, `S` and `T`.** Arcs used to be skipped with
+  a note that "in practice this never bites" — a postage-stamp edge written
+  as `A0.95 0.95 …` collapsed into its endpoints, a plain rectangle. Arcs
+  are now sampled to the tolerance by the endpoint → centre construction
+  (SVG F.6.5), with the compact flag notation (`A5 5 0 0110 0`) tokenised
+  correctly, and smooth curves reflect the previous control point.
+- **The toast tells what the operator needs to decide**: job id, sheet, cut
+  lines by kind, and how far the cut frame sits from each sheet edge — an A4
+  4-up whose frame is 9.5 mm from the top cannot carry registration marks,
+  and the import says so up front. Pages that share one layout are not
+  repeated (print that sheet N times); pages that differ page through with
+  *Next page* / *Previous page*, each replacing the sheet the way the print
+  queue and the plotter see it.
+- Help Center: *Import a print-cut package* (92 topics). Chinese and English
+  strings for every message.
+- **What a package cannot do to the window** (a release review addition —
+  the package comes from someone else's pipeline): a zip whose central
+  directory declares more than 512 MB unpacked is refused before a byte is
+  inflated, with the numbers in the toast; a README's page count is
+  honoured up to 2,000 pages (beyond that a note says so — a mistyped
+  "1000000 页" no longer becomes a million page records); a sheet size the
+  manifest or README states as zero, negative or absurd falls back to what
+  the cut SVG declares, then to A4 with the *assumed* note; and one arc is
+  sampled to at most 4,096 points, so a radius of kilometres cannot ask for
+  a billion of them.
+
 ## [0.24.0] — 2027-01-02
 
 ### Added — any printer brand over the network (laser MFPs included)

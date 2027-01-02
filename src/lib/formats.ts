@@ -62,6 +62,10 @@ export interface FormatHandler {
 
 const registry = new Map<string, FormatHandler>();
 
+/** What the print-cut package picker accepts: the package zip, or the files
+ *  out of one picked together. Shared by the File menu and the palette. */
+export const PRINT_CUT_PACKAGE_ACCEPT = '.zip,.png,.jpg,.jpeg,.webp,.gif,.svg,.json,.txt,.dxf';
+
 /** Register a format. Last-write-wins on the `id`. */
 export function registerFormat(h: FormatHandler): void {
   registry.set(h.id, h);

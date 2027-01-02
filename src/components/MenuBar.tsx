@@ -27,7 +27,7 @@ import { booleanOp, divideSelection, trimSelection, cropSelection, mergeSelectio
 import { applyClipMask, releaseClipMask, expandClippingMask, makeCompoundPath, releaseCompoundPath } from '../lib/masks';
 import { toast } from '../lib/toast';
 import { openErrorLogDialog } from '../lib/errorLog';
-import { getFormat } from '../lib/formats';
+import { getFormat, PRINT_CUT_PACKAGE_ACCEPT } from '../lib/formats';
 import { copySelection, cutSelection, pasteFromClipboard } from '../lib/clipboard';
 import { resetOnboarding } from '../lib/onboarding';
 import { useT, useI18n, LANGUAGES, t as tStatic, tf, type Lang } from '../lib/i18n';
@@ -94,6 +94,7 @@ export function MenuBar({ onToggleAI, onToggleDebug, onShowOnboarding }: Props) 
   const jsonRef = useRef<HTMLInputElement>(null);
   const imageRef = useRef<HTMLInputElement>(null);
   const pdfRef = useRef<HTMLInputElement>(null);
+  const printCutRef = useRef<HTMLInputElement>(null);
   const [showAbout, setShowAbout] = useState(false);
   // Match the rest of the dialog system: Escape closes, focus returns to the
   // opener (the Logo button in the header) when the modal unmounts. Without
@@ -195,6 +196,19 @@ export function MenuBar({ onToggleAI, onToggleDebug, onShowOnboarding }: Props) 
       /* toasts surfaced by the importer */
     }
     e.target.value = '';
+  };
+  // A print-cut package (印切包): the zip, or the files out of one picked
+  // together. It lands at true size with its cut lines as cut paths and
+  // opens the Print dialog on its sheet; errors toast inside the importer.
+  const onPrintCutPackage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (!files.length) return;
+    try {
+      await import('../lib/printCutPackageImport').then((m) => m.importPrintCutPackageFiles(files));
+    } catch {
+      /* toasts surfaced by the importer */
+    }
   };
 
   const selectionCount = () => getCanvas()?.getActiveObjects().length ?? 0;
@@ -337,6 +351,7 @@ export function MenuBar({ onToggleAI, onToggleDebug, onShowOnboarding }: Props) 
         { label: t('Import'), sub: [
           { label: t('Import Image…'), onClick: () => imageRef.current?.click(), kbd: getBinding('file.importImage') },
           { label: t('Import PDF…'), onClick: () => pdfRef.current?.click() },
+          { label: t('Import Print-cut Package…'), onClick: () => printCutRef.current?.click() },
           { label: t('Paste from Clipboard'), onClick: () => { void withIO3((m) => m.pasteFromSystemClipboard()).then(r => { if (r === 'empty') toast.warn(t('No image or SVG on the clipboard.')); else if (r === 'failed') toast.warn(t('Clipboard unavailable.')); }).catch((e) => console.warn('io3 chunk failed to load — paste disabled', e)); } },
         ] },
         { label: t('Export'), sub: [
@@ -1134,6 +1149,7 @@ export function MenuBar({ onToggleAI, onToggleDebug, onShowOnboarding }: Props) 
       <input ref={jsonRef} type="file" accept=".json" hidden onChange={onJSON} />
       <input ref={imageRef} data-import-image type="file" accept=".png,.jpg,.jpeg,.webp,.gif" hidden onChange={onImage} />
       <input ref={pdfRef} type="file" accept=".pdf,application/pdf" hidden onChange={onPdf} />
+      <input ref={printCutRef} data-import-printcut type="file" accept={PRINT_CUT_PACKAGE_ACCEPT} multiple hidden onChange={onPrintCutPackage} />
 
       {showAbout && (
         <div className="fixed inset-0 z-70 flex items-center justify-center bg-black/60 backdrop-blur-xs" onClick={() => setShowAbout(false)}>

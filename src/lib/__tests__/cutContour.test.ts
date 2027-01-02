@@ -6,6 +6,8 @@ import {
   detectRegMarks,
   douglasPeucker,
   flattenSvgPath,
+  MAX_ARC_STEPS,
+  tokenizeSvgPath,
 } from '../cutContour';
 
 /**
@@ -291,6 +293,118 @@ describe('flattenSvgPath', () => {
   });
 });
 
+/** Farthest any point sits from a circle, and the lowest point — what an
+ *  arc's roundness and its bulge are read from. */
+function radialError(points: Array<[number, number]>, cx: number, cy: number, r: number): { max: number; apex: [number, number] } {
+  let max = 0;
+  let apex: [number, number] = points[0];
+  for (const p of points) {
+    const dev = Math.abs(Math.hypot(p[0] - cx, p[1] - cy) - r);
+    if (dev > max) max = dev;
+    if (p[1] > apex[1]) apex = p;
+  }
+  return { max, apex };
+}
+
+describe('flattenSvgPath — arcs and smooth curves', () => {
+  it('flattens an A arc into points on its circle instead of dropping it', () => {
+    // Half circle over the top from (0,0) to (10,0): centre (5,0), r 5.
+    const out = flattenSvgPath('M0 0 A5 5 0 0 1 10 0', 0.01);
+    expect(out).toHaveLength(1);
+    expect(out[0].points.length).toBeGreaterThan(8);
+    expect(out[0].points[0]).toEqual([0, 0]);
+    const last = out[0].points[out[0].points.length - 1];
+    expect(last[0]).toBeCloseTo(10, 6);
+    expect(last[1]).toBeCloseTo(0, 6);
+    expect(radialError(out[0].points, 5, 0, 5).max).toBeLessThan(0.01);
+    // The apex sits at the top of the circle — the old code skipped the arc
+    // and went straight from (0,0) to (10,0).
+    const apexY = Math.min(...out[0].points.map(p => p[1]));
+    expect(apexY).toBeCloseTo(-5, 1);
+  });
+
+  it('keeps a postage-stamp scallop (r 0.95) round at a 0.02 tolerance', () => {
+    // The exact arc of a stamp edge: a semicircle biting into the label.
+    const out = flattenSvgPath('M23 9.5L24.9071 9.5A0.95 0.95 0 0 0 26.8071 9.5L28.6214 9.5', 0.02);
+    expect(out).toHaveLength(1);
+    const arc = out[0].points.slice(1, -1); // between the two land points
+    expect(arc.length).toBeGreaterThanOrEqual(6);
+    expect(arc.length).toBeLessThanOrEqual(12);
+    const { max, apex } = radialError(arc, 25.8571, 9.5, 0.95);
+    expect(max).toBeLessThan(0.02);
+    // sweep 0 from the left point: the bite goes down into the label.
+    expect(apex[0]).toBeCloseTo(25.8571, 3);
+    expect(apex[1]).toBeCloseTo(10.45, 2);
+  });
+
+  it('tells the four arcs of one chord apart by its two flags', () => {
+    // (0,0) → (6,0), r 5. Sweep 1 runs clockwise on screen (y down), so the
+    // short way is over the top; the long way is everything else.
+    const yRange = (d: string): [number, number] => {
+      const ys = flattenSvgPath(d, 0.001)[0].points.map(p => p[1]);
+      return [Math.min(...ys), Math.max(...ys)];
+    };
+    // Centre (3,4): the minor arc passes over the top at (3,-1).
+    const minor = yRange('M0 0 A5 5 0 0 1 6 0');
+    expect(minor[0]).toBeCloseTo(-1, 2);
+    expect(minor[1]).toBeCloseTo(0, 6);
+    // Centre (3,-4): the same clockwise sweep, the long way round the top
+    // of that circle (3,-9), out to x -2 and x 8.
+    const major = yRange('M0 0 A5 5 0 1 1 6 0');
+    expect(major[0]).toBeCloseTo(-9, 2);
+    expect(major[1]).toBeCloseTo(0, 6);
+    const majorXs = flattenSvgPath('M0 0 A5 5 0 1 1 6 0', 0.001)[0].points.map(p => p[0]);
+    expect(Math.min(...majorXs)).toBeCloseTo(-2, 2);
+    expect(Math.max(...majorXs)).toBeCloseTo(8, 2);
+    // Sweep 0 turns the other way: the short way is under the bottom (3,1).
+    const under = yRange('M0 0 A5 5 0 0 0 6 0');
+    expect(under[0]).toBeCloseTo(0, 6);
+    expect(under[1]).toBeCloseTo(1, 2);
+    expect(flattenSvgPath('M0 0 A5 5 0 1 1 6 0', 0.001)[0].points.length)
+      .toBeGreaterThan(flattenSvgPath('M0 0 A5 5 0 0 1 6 0', 0.001)[0].points.length);
+  });
+
+  it('reads the compact arc-flag notation and relative arcs', () => {
+    // `0110` is large-arc 0, sweep 1, x 10.
+    const compact = flattenSvgPath('M0 0A5 5 0 0110 0', 0.01)[0].points;
+    const spaced = flattenSvgPath('M0 0 A5 5 0 0 1 10 0', 0.01)[0].points;
+    expect(compact).toEqual(spaced);
+    const rel = flattenSvgPath('m0 0a5 5 0 0 1 10 0', 0.01)[0].points;
+    expect(rel).toEqual(spaced);
+  });
+
+  it('makes a zero-radius arc a straight line and skips a zero-length one', () => {
+    const out = flattenSvgPath('M0 0 A0 0 0 0 1 10 10 A5 5 0 0 1 10 10 L20 0', 0.01);
+    expect(out).toHaveLength(1);
+    expect(out[0].points).toEqual([[0, 0], [10, 10], [20, 0]]);
+  });
+
+  it('S mirrors the previous cubic control point; T the quadratic one', () => {
+    const smooth = flattenSvgPath('M0 0 C0 10 10 10 10 0 S20 -10 20 0', 0.05)[0].points;
+    const explicit = flattenSvgPath('M0 0 C0 10 10 10 10 0 C10 -10 20 -10 20 0', 0.05)[0].points;
+    expect(smooth).toEqual(explicit);
+    const smoothQ = flattenSvgPath('M0 0 Q5 10 10 0 T20 0', 0.05)[0].points;
+    const explicitQ = flattenSvgPath('M0 0 Q5 10 10 0 Q15 -10 20 0', 0.05)[0].points;
+    expect(smoothQ).toEqual(explicitQ);
+    // An S with no curve before it starts tangent from the current point.
+    const tangent = flattenSvgPath('M0 0 S10 10 20 0', 0.05)[0].points;
+    const asCubic = flattenSvgPath('M0 0 C0 0 10 10 20 0', 0.05)[0].points;
+    expect(tangent).toEqual(asCubic);
+  });
+});
+
+describe('tokenizeSvgPath', () => {
+  it('splits the arc flags from a number they run into', () => {
+    expect(tokenizeSvgPath('M0 0A5 5 0 0110 10')).toEqual(['M', '0', '0', 'A', '5', '5', '0', '0', '1', '10', '10']);
+    // Both flags glued, and flags glued to a negative coordinate.
+    expect(tokenizeSvgPath('a5 5 0 11-10 -10')).toEqual(['a', '5', '5', '0', '1', '1', '-10', '-10']);
+  });
+
+  it('reads every number form a path may carry', () => {
+    expect(tokenizeSvgPath('m.5-.25e1 1. 1e-5,+2')).toEqual(['m', '.5', '-.25e1', '1.', '1e-5', '+2']);
+  });
+});
+
 describe('generateRegMarks styles', () => {
   const bounds = { x: 0, y: 0, w: 100, h: 60 };
 
@@ -473,5 +587,21 @@ describe('offsetPolyline round joins', () => {
     expect(open[0][2][1]).toBeCloseTo(10 + Math.SQRT2, 9);
     expect(offsetPolyline(tri, 2, true)).toEqual(offsetPolyline(tri, 2, true, { join: 'miter' }));
     expect(offsetPolyline(tri, 2, false)).toEqual(offsetPolyline(tri, 2, false, { join: 'miter' }));
+  });
+});
+
+describe('flattenSvgPath — the arc cap', () => {
+  it('samples an arc of absurd radius to at most MAX_ARC_STEPS points, and still to the right tolerance', () => {
+    // A semicircle of a thousand-kilometre radius:
+    // uncapped, the chord-error step asks for billions of points; the test
+    // itself would never come back.
+    const out = flattenSvgPath('M0 0A1000000000 1000000000 0 1 1 2000000000 0');
+    expect(out).toHaveLength(1);
+    expect(out[0]!.points.length).toBeLessThanOrEqual(MAX_ARC_STEPS + 1);
+    expect(out[0]!.points.length).toBeGreaterThan(MAX_ARC_STEPS / 2);
+    // An ordinary arc is sampled as before — well under the cap, to the tolerance.
+    const round = flattenSvgPath('M0 0A10 10 0 0 1 20 0', 0.01);
+    expect(round[0]!.points.length).toBeGreaterThan(8);
+    expect(round[0]!.points.length).toBeLessThan(200);
   });
 });

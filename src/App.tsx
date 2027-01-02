@@ -1951,13 +1951,17 @@ export default function App() {
       <input
         ref={paletteOpenRef}
         type="file"
-        accept=".svg,.json,.vstudio.json"
+        accept=".svg,.json,.vstudio.json,.zip"
         hidden
         onChange={async (e) => {
           const f = e.target.files?.[0]; if (!f) return;
           const ext = f.name.split('.').pop()?.toLowerCase();
           try {
-            if (ext === 'svg') {
+            if (ext === 'zip') {
+              // A print-cut package (印切包) — same importer as drag-drop and
+              // the File menu; it places itself and opens the Print dialog.
+              await import('./lib/printCutPackageImport').then((m) => m.importPrintCutPackageFiles([f]));
+            } else if (ext === 'svg') {
               // Routes through the format registry — same smart-import +
               // warning-toast surface as the File-menu picker and drag-drop.
               await getFormat('svg')?.import?.(f);

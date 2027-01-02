@@ -5,14 +5,14 @@ import { t } from './i18n';
 import { hasPrep, renderTrimMarksSVG, type PrintPrep } from './printPrep';
 import { fmtMm, printLayout, printSheetAndBox, svgViewBox, type PrintPlacement } from './printLayout';
 import {
-  DEFAULT_PRINT_OPTIONS, isBuiltInPageSize, orientedPageSizeMm, PAGE_DIMS_MM, pageSizeMm,
+  DEFAULT_PRINT_OPTIONS, isBuiltInPageSize, orientedPageSizeMm, PACKAGE_SHEET_PAGE_ID, PAGE_DIMS_MM, pageSizeMm,
   type BuiltInPageSize, type PrintOptions,
 } from './printPage';
 
 // Page-size resolution lives in printPage.ts — dependency-free, so the
 // layout / preview / hand-off can import it without a cycle. Re-exported
 // here because this is the import path every print call site has always used.
-export { DEFAULT_PRINT_OPTIONS, isBuiltInPageSize, orientedPageSizeMm, PAGE_DIMS_MM, pageSizeMm };
+export { DEFAULT_PRINT_OPTIONS, isBuiltInPageSize, orientedPageSizeMm, PACKAGE_SHEET_PAGE_ID, PAGE_DIMS_MM, pageSizeMm };
 export type { BuiltInPageSize, PrintOptions };
 export type { PrintPlacement } from './printLayout';
 
