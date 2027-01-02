@@ -5,6 +5,7 @@ import PrinterStatusDialog from '../PrinterStatusDialog';
 import { useEditor } from '../../store/editor';
 import { showConfirm } from '../../lib/confirm';
 import { getVirtualPrinter, resetVirtualPrinter } from '../../lib/printerSimulator';
+import { VIRTUAL_LASER_ID, VIRTUAL_LASER_NAME } from '../../lib/virtualLaser';
 import { setPrinterSnapshot } from '../../lib/printerStatus';
 
 /**
@@ -242,6 +243,27 @@ describe('PrinterStatusDialog', () => {
     // The console log carries the traffic so far.
     expect(debug.querySelector('[role="log"]')!.textContent).toContain('TX');
     expect(debug.querySelector('[role="log"]')!.textContent).toContain('RX');
+  });
+
+  it('the virtual bizhub gets the bizhub guide on the Tools tab, without a web page button of its own', async () => {
+    const c = await mount();
+    await settle();
+    const picker = c.querySelector<HTMLSelectElement>('select[data-printer-picker]')!;
+    const laser = Array.from(picker.options).find(o => o.value === VIRTUAL_LASER_NAME || o.value === VIRTUAL_LASER_ID
+      || (o.textContent ?? '').toLowerCase().includes('laser'));
+    expect(laser).toBeDefined();
+    setValue(picker, laser!.value, 'change');
+    await settle();
+    click(tab(c, 'tools'));
+    const guide = pane(c, 'tools').querySelector<HTMLElement>('[data-km-guide]')!;
+    expect(guide).not.toBeNull();
+    expect(guide.querySelectorAll('[data-km-guide-section]')).toHaveLength(6);
+    // A demo address opens nothing, and the provenance note is in view.
+    expect(c.querySelector('[data-printer-webpage]')).toBeNull();
+    expect(guide.textContent).toContain('Not verified by this app on a real C360i');
+    click(guide.querySelector('[data-km-guide-section="banner"] > button'));
+    expect(guide.querySelector('[data-km-guide-section="banner"]')!.getAttribute('data-open')).toBe('true');
+    expect(guide.textContent).toContain('Banner Printing');
   });
 
   it('Escape closes the dialog', async () => {

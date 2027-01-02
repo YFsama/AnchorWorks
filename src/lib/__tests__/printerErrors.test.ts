@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   ERROR_CODES, PRINTER_STATUS_BITS, PRINTER_ATTRIBUTE_BITS, JOB_STATUS_BITS,
-  normalizeCode, lookupErrorCode, diagnose, windowsErrorNumber, errorCodeById,
+  classifyMibAlertText, normalizeCode, lookupErrorCode, diagnose, windowsErrorNumber, errorCodeById,
   SOURCE_LABEL, SEVERITY_LABEL, FAMILY_LABEL, TOOL_LABEL, HEALTH_LABEL, inkColor,
   type DiagnoseInput,
 } from '../printerErrors';
 import { zhDict } from '../i18n-zh';
 import type { St2Status } from '../epsonMaint';
+import { KM_VENDOR_FIXES } from '../printerMibCodes';
+import type { PrinterMibStatus } from '../printerMib';
 
 const st2 = (over: Partial<St2Status> = {}): St2Status => ({
   status: 'Idle (ready)', errors: [], warnings: [], errorIds: [], warningIds: [],
@@ -286,5 +288,72 @@ describe('diagnose', () => {
     expect(inkColor('Cyan')).toBe('#19b5e6');
     expect(inkColor('Magenta')).toBe('#e6328f');
     expect(inkColor('Something')).toBe('#8a8a8a');
+  });
+});
+
+/* ---------------- the printer's own words ---------------- */
+
+describe('the printer’s own words (alert texts, panel line)', () => {
+  const mib = (over: Partial<PrinterMibStatus> = {}): PrinterMibStatus => ({
+    source: 'snmp', vendor: 'konica-minolta', model: 'bizhub C360i', serial: null, description: null, sysObjectID: null,
+    state: 'idle', errorBits: [], reasons: [], supplies: [], trays: [], defaultTray: null, alerts: [], display: null, pages: null, marginsMm: null, layout: 'rfc3805', ...over,
+  });
+  const kmPrinter = { name: 'bizhub C360i', isEpson: false, vendor: 'konica-minolta' };
+
+  it('names the condition the words describe', () => {
+    expect(classifyMibAlertText('Waste Toner Box is full. Replace it with a new one.', 'critical')).toBe('printer-mib.waste-full');
+    expect(classifyMibAlertText('Waste toner box is almost full. Prepare a new box.', 'warning')).toBe('printer-mib.waste-near-full');
+    expect(classifyMibAlertText('Replace Waste Toner Box')).toBe('printer-mib.waste-full');
+    expect(classifyMibAlertText('Drum Unit Black is near the end of its life. Prepare a new one.')).toBe('printer-mib.unit-near-end');
+    expect(classifyMibAlertText('Drum Unit Cyan end of life. Replace it.', 'critical')).toBe('printer-mib.unit-end');
+    expect(classifyMibAlertText('Fusing Unit life over')).toBe('printer-mib.unit-end');
+    expect(classifyMibAlertText('Toner is running out. Prepare a new toner cartridge.')).toBe('printer-mib.supply-low');
+    expect(classifyMibAlertText('Toner Cartridge Cyan is empty. Replace it.')).toBe('printer-mib.supply-empty');
+    expect(classifyMibAlertText('Toner Cartridge is not set.')).toBe('printer-mib.markerSupplyMissing');
+    expect(classifyMibAlertText('Banner printing: set the paper in the Bypass Tray, then tap [Complete].', 'info')).toBe('printer-mib.banner-wait');
+    expect(classifyMibAlertText('A misfeed occurred.')).toBe('printer-mib.jammed');
+    expect(classifyMibAlertText('Close the front cover.')).toBe('printer-mib.doorOpen');
+    expect(classifyMibAlertText('Add paper: Tray 2')).toBe('printer-mib.inputTrayEmpty');
+    expect(classifyMibAlertText('Tray 1 is not attached.')).toBe('printer-mib.inputTrayMissing');
+    expect(classifyMibAlertText('Call the service representative.')).toBe('printer-mib.serviceRequested');
+  });
+
+  it('leaves modes, routines and idle lines alone', () => {
+    for (const text of ['Ready', 'Idle', 'Online', 'Copying…', 'Toner Save', 'Drum Cleaning', 'Auto Colour Calibration', 'Colour Adjust', 'Eco Information', 'Print']) {
+      expect(classifyMibAlertText(text), text).toBeNull();
+    }
+  });
+
+  it('turns the words into specific cards — one per entry, every colour in its detail — and never a generic alert', () => {
+    const alert = (index: number, severity: 'critical' | 'warning', description: string) => ({ index, severity, group: 'Supplies', groupIndex: null, code: 'Receptacle full', description });
+    const d = diagnose(base({ printer: kmPrinter, mib: mib({
+      alerts: [
+        alert(1, 'critical', 'Waste Toner Box is full. Replace it with a new one.'),
+        alert(2, 'warning', 'Toner Cartridge Magenta is running out.'),
+        alert(3, 'warning', 'Toner Cartridge Yellow is running out.'),
+      ],
+      display: 'Replace Waste Toner Box',
+    }) }));
+    expect(d.issues.map(i => [i.id, i.detail])).toEqual([
+      ['printer-mib.waste-full', 'Waste Toner Box is full. Replace it with a new one.'],
+      // one card per entry: the second colour joins the first card's detail
+      ['printer-mib.supply-low', 'Toner Cartridge Magenta is running out., Toner Cartridge Yellow is running out.'],
+    ]);
+    expect(d.health).toBe('error');
+  });
+
+  it('adds the bizhub’s own steps only to a Konica Minolta reading, and every one names a real entry', () => {
+    const supplies: PrinterMibStatus['supplies'] = [{ index: 5, name: 'Waste Toner Box', type: 'wasteToner', color: 'other', percent: 100, level: 100, max: 100, receptacle: true }];
+    const km = diagnose(base({ printer: kmPrinter, mib: mib({ supplies }) })).issues.find(i => i.id === 'printer-mib.waste-full')!;
+    expect(km.fixes.join(' ')).toContain('WX-107');
+    expect(km.fixes.join(' ')).toContain('[Start Guidance]');
+    const hp = diagnose(base({ printer: { name: 'HP Color LaserJet', isEpson: false, vendor: 'hp' }, mib: mib({ vendor: 'hp', supplies }) })).issues.find(i => i.id === 'printer-mib.waste-full')!;
+    expect(hp.fixes.join(' ')).not.toContain('WX-107');
+    for (const id of Object.keys(KM_VENDOR_FIXES)) expect(errorCodeById(id), id).toBeDefined();
+  });
+
+  it('reads the panel line when the alert table is empty, and nothing into an idle panel', () => {
+    expect(diagnose(base({ printer: kmPrinter, mib: mib({ display: 'Banner: set paper in Bypass Tray' }) })).issues.map(i => i.id)).toEqual(['printer-mib.banner-wait']);
+    expect(diagnose(base({ printer: kmPrinter, mib: mib({ display: 'Ready' }) })).issues).toEqual([]);
   });
 });

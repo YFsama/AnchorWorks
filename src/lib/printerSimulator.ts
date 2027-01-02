@@ -363,6 +363,8 @@ export class PrinterSimulator {
   readonly eeprom = new Map<number, number>();
   /** Status ids reported by the next status queries before the resting one. */
   private pendingStatus: number[] = [];
+  /** Until when a factory cleaning keeps the printer busy (wall clock). */
+  private busyUntil = 0;
   /** The queue the emulated spooler reports, and the serial in the EEPROM (VIRTUAL_PRINTERS entries). */
   readonly queue: { name: string; port: string; driver: string; serial: string };
   /** Counter bytes as they were at power-on — a temporary reset is undone by `powerCycle()`. */
@@ -605,29 +607,52 @@ export class PrinterSimulator {
 
   /** Resting status: errors win, the printing scenario is busy, else idle. */
   private restingStatus(): number {
+    if (Date.now() < this.busyUntil) return 0x02;
     if (this.state.errors.length > 0) return 0x00;
     return this.scenario === 'printing' ? 0x02 : 0x04;
   }
 
-  /** `||` EEPROM read / write — authenticated by the model's keys. */
+  /** `||` EEPROM read / write and the keyed factory command — authenticated by
+   *  the model's keys. */
   private eepromAnswer(args: number[]): number[] {
     const m = this.model;
     const [rk0, rk1, op] = args;
     if (rk0 !== m.readKey[0] || rk1 !== m.readKey[1]) return this.ps(':NA;');
     // The command byte travels with its complement and a rotate check byte.
     if (args[3] !== (~op & 0xff) || args[4] !== eepromRot(op ?? 0)) return this.ps(':NA;');
-    const addr = (args[5] ?? 0) | ((args[6] ?? 0) << 8);
+    // The address field is as wide as the frame says: one byte on the old
+    // Stylus models, two on the rest (a read carries 6 or 7 payload bytes; a
+    // write is 14 payload bytes — key, command, value, 8-byte key — plus the
+    // address, so its length tells too).
+    const width = op === 0x41 ? args.length - 5 : op === 0x42 ? args.length - 14 : 2;
+    const addr = width === 1 ? (args[5] ?? 0) : (args[5] ?? 0) | ((args[6] ?? 0) << 8);
+    const echo = addr.toString(16).padStart(width * 2, '0');
     if (op === 0x41) {
-      return this.ps(`EE:${addr.toString(16).padStart(4, '0')}${(this.eeprom.get(addr) ?? 0).toString(16).padStart(2, '0')};`);
+      return this.ps(`EE:${echo}${(this.eeprom.get(addr) ?? 0).toString(16).padStart(2, '0')};`);
     }
     if (op === 0x42) {
       // writeKey travels Caesar-shifted +1 per byte.
-      const key = String.fromCharCode(...args.slice(8).map(b => (b === 0 ? 0 : b - 1) & 0xff));
-      if (key !== m.writeKey) return this.ps(':NA;');
-      this.eeprom.set(addr, (args[7] ?? 0) & 0xff);
+      const key = String.fromCharCode(...args.slice(6 + width).map(b => (b === 0 ? 0 : b - 1) & 0xff));
+      if (!m.writeKey || key !== m.writeKey) return this.ps(':NA;');
+      this.eeprom.set(addr, (args[5 + width] ?? 0) & 0xff);
       return this.ps(':OK;');
     }
+    if (op === 0x84) return this.factoryAnswer(args.slice(5));
     return this.ps(':NA;');
+  }
+
+  /** Keyed factory command 0x84 — a cleaning level or the ink charge the model
+   *  lists. Accepted only on a printer without an error; it then stays busy
+   *  for a moment (a real cleaning takes 30 s to minutes) and reports idle. */
+  private factoryAnswer(payload: number[]): number[] {
+    // What a firmware accepts is its own business: the keyed command goes
+    // through on a printer without an error, whatever level the byte names.
+    if (payload.length !== 1 || this.state.errors.length > 0) return this.ps(':84:NA;');
+    this.busyUntil = Date.now() + 80;
+    this.state.cleaningCount += 1;
+    for (const ink of this.state.inks) ink.level = Math.max(0, ink.level - 1);
+    this.addWaste(0.3);
+    return this.ps(':84:OK;');
   }
 
   /* ---------------- Simulated Windows queue --------------------------- */

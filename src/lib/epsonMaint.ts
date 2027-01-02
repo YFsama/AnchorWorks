@@ -17,8 +17,9 @@
 
 import { callNative } from './runtime';
 import {
-  counterPercent, counterValue, epsonModelNames, epsonWasteCounters, lookupEpsonModel, type EpsonModelEntry,
+  counterPercent, counterValue, epsonModelNames, epsonWasteCounters, lookupEpsonModel, protectedAddresses, type EpsonModelEntry,
 } from './epsonModels';
+import { cleaningPayload } from './epsonEwr';
 import { toHex } from './hex';
 import { VIRTUAL_PRINTER_ID, getVirtualPrinter, isVirtualPrinter } from './printerSimulator';
 
@@ -526,25 +527,35 @@ export function caesarShift(key: string): number[] {
   });
 }
 
-/** Read frame for one EEPROM address (little-endian split at 0x100). */
-export function eepromReadFrame(readKey: readonly number[], addr: number): number[] {
-  const lsb = addr & 0xff;
-  const msb = (addr >> 8) & 0xff;
-  const payload = [readKey[0] & 0xff, readKey[1] & 0xff, 0x41, (~0x41) & 0xff, eepromRot(0x41), lsb, msb];
+/** The address bytes of a frame: little-endian, one byte on the old Stylus
+ *  models (EWR rlen / wlen 1 — two would shift every field after it), two on
+ *  everything else. */
+function addressBytes(addr: number, width: number): number[] {
+  return width === 1 ? [addr & 0xff] : [addr & 0xff, (addr >> 8) & 0xff];
+}
+
+/** Read frame for one EEPROM address. */
+export function eepromReadFrame(readKey: readonly number[], addr: number, addrBytes: 1 | 2 = 2): number[] {
+  const payload = [readKey[0] & 0xff, readKey[1] & 0xff, 0x41, (~0x41) & 0xff, eepromRot(0x41), ...addressBytes(addr, addrBytes)];
   return [0x7c, 0x7c, payload.length & 0xff, (payload.length >> 8) & 0xff, ...payload];
 }
 
 /** Write frame for one EEPROM address/value, authenticated by the model's writeKey. */
-export function eepromWriteFrame(readKey: readonly number[], writeKey: string, addr: number, value: number): number[] {
-  const lsb = addr & 0xff;
-  const msb = (addr >> 8) & 0xff;
+export function eepromWriteFrame(readKey: readonly number[], writeKey: string, addr: number, value: number, addrBytes: 1 | 2 = 2): number[] {
   const payload = [
     readKey[0] & 0xff, readKey[1] & 0xff,
     0x42, (~0x42) & 0xff, eepromRot(0x42),
-    lsb, msb, value & 0xff,
+    ...addressBytes(addr, addrBytes), value & 0xff,
     ...caesarShift(writeKey),
   ];
   return [0x7c, 0x7c, payload.length & 0xff, (payload.length >> 8) & 0xff, ...payload];
+}
+
+/** Keyed factory command — action byte plus its payload (EWR FactoryPacket):
+ *  the head-cleaning levels and the ink charge travel this way (0x84). */
+export function factoryCommandFrame(readKey: readonly number[], action: number, ...payload: number[]): number[] {
+  const body = [readKey[0] & 0xff, readKey[1] & 0xff, action & 0xff, (~action) & 0xff, eepromRot(action), ...payload.map(p => p & 0xff)];
+  return [0x7c, 0x7c, body.length & 0xff, (body.length >> 8) & 0xff, ...body];
 }
 
 export interface EepromReadResult {
@@ -552,14 +563,16 @@ export interface EepromReadResult {
   value: number;
 }
 
-/** All "EE:aavv;" occurrences in a reply, in order (read answers). */
+/** All "EE:aaaavv;" occurrences in a reply, in order (read answers; the
+ *  address echo is big-endian and one byte wide on 1-byte-address models:
+ *  "EE:aavv;"). */
 export function parseEepromReads(bytes: Uint8Array): EepromReadResult[] {
   const text = new TextDecoder('latin1').decode(bytes);
   const out: EepromReadResult[] = [];
-  const re = /EE:([0-9A-Fa-f]{6});?/g;
+  const re = /EE:([0-9A-Fa-f]{6}|[0-9A-Fa-f]{4});?/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
-    out.push({ addr: parseInt(m[1].slice(0, 4), 16), value: parseInt(m[1].slice(4), 16) });
+    out.push({ addr: parseInt(m[1].slice(0, -2), 16), value: parseInt(m[1].slice(-2), 16) });
   }
   return out;
 }
@@ -677,7 +690,9 @@ export async function epsonReadWaste(
   const { log, transport = 'bare' } = opts;
   const counters = epsonWasteCounters(model);
   const oids = [...new Set(counters.flatMap(c => c.counter.oids))];
-  const frames = oids.map(a => eepromReadFrame(model.readKey, a));
+  // No counter known for the model (read-only entries): nothing to ask.
+  if (oids.length === 0) return { readings: [], values: new Map(), reply: new Uint8Array(), reads: [] };
+  const frames = oids.map(a => eepromReadFrame(model.readKey, a, model.addrBytes?.read ?? 2));
   log?.('tx', `EEPROM read ${oids.length} addresses (${transport}): ${hexOf(frames[0])}${oids.length > 1 ? ' +…' : ''}`);
   const reply = await ctrlExchange(printer, frames, transport, 1500, opts.host);
   log?.('rx', explainEpsonReply(reply));
@@ -714,8 +729,11 @@ export async function epsonResetWastePermanent(
   opts: EpsonCtrlOptions = {},
 ): Promise<{ ok: boolean; okCount: number; naCount: number; total: number; reply: Uint8Array; commit: EepromCommitStep[] }> {
   const { log, transport = 'bare' } = opts;
-  const entries = Object.entries(model.rawReset).map(([a, v]) => ({ addr: parseInt(a, 10), value: v }));
-  const frames = entries.map(e => eepromWriteFrame(model.readKey, model.writeKey, e.addr, e.value));
+  // Read-only models never write; nor does an address the write frame cannot name.
+  const writeBytes = model.addrBytes?.write ?? 2;
+  const entries = Object.entries(model.rawReset).map(([a, v]) => ({ addr: parseInt(a, 10), value: v }))
+    .filter(e => Boolean(model.writeKey) && (writeBytes === 2 || e.addr <= 0xff));
+  const frames = entries.map(e => eepromWriteFrame(model.readKey, model.writeKey, e.addr, e.value, writeBytes));
   log?.('tx', `EEPROM write ${entries.length} bytes (${transport}): ${hexOf(frames[0])}${entries.length > 1 ? ' +…' : ''}`);
   const reply = await ctrlExchange(printer, frames, transport, 1500, opts.host);
   log?.('rx', explainEpsonReply(reply));
@@ -743,7 +761,7 @@ async function commitResetByte(
   transport: EpsonTransport, host: string | undefined, log: EpsonLogFn | undefined,
 ): Promise<EepromCommitStep> {
   const readBack = async (): Promise<number | null> => {
-    const reply = await ctrlExchange(printer, [eepromReadFrame(model.readKey, addr)], transport, 1500, host);
+    const reply = await ctrlExchange(printer, [eepromReadFrame(model.readKey, addr, model.addrBytes?.read ?? 2)], transport, 1500, host);
     log?.('rx', `waste reset flag @${addr}: ${explainEpsonReply(reply)}`);
     return parseEepromReads(reply).find(r => r.addr === addr)?.value ?? null;
   };
@@ -751,7 +769,7 @@ async function commitResetByte(
   const step: EepromCommitStep = { addr, before, after: before === null ? 0 : before & mask, verified: false };
   if (before === null) return step;
   if (step.after !== before) {
-    const reply = await ctrlExchange(printer, [eepromWriteFrame(model.readKey, model.writeKey, addr, step.after)], transport, 1500, host);
+    const reply = await ctrlExchange(printer, [eepromWriteFrame(model.readKey, model.writeKey, addr, step.after, model.addrBytes?.write ?? 2)], transport, 1500, host);
     log?.('rx', `waste reset commit @${addr} -> 0x${step.after.toString(16).padStart(2, '0')}: ${explainEpsonReply(reply)}`);
   }
   step.verified = await readBack() === step.after;
@@ -776,6 +794,81 @@ export async function epsonResetWasteTemporary(
   log?.('rx', explainEpsonReply(reply));
   const { ok } = parseRwReply(reply);
   return { ok, reply };
+}
+
+/* ---------------- keyed factory command: cleaning levels ------------- *
+ * EWR maintenance: a head cleaning at the model's own level, or the ink
+ * charge ("power cleaning"), is the keyed factory command 0x84 with a
+ * one-byte payload — the only form verified on hardware. The payload comes
+ * from the model entry (EWR cleaning tables); a model that lists none, or
+ * lists 0xFF (where nobody knows what it does), gets nothing.
+ */
+export type EpsonCleanAction = 'clean' | 'charge';
+
+export interface FactoryCleanResult {
+  /** The byte sent; null when the model has no payload for the request. */
+  payload: number | null;
+  /** The printer answered ":84:OK;". */
+  accepted: boolean;
+  reply: string;
+  /** not-sent: no payload · refused: ":84:NA;" or no answer · done: seen busy, idle again ·
+   *  never-started: idle all through the start window · error / silent / timed-out. */
+  phase: 'not-sent' | 'refused' | 'done' | 'never-started' | 'error' | 'silent' | 'timed-out';
+  seconds: number;
+}
+
+export async function epsonFactoryClean(
+  printer: string,
+  model: EpsonModelEntry,
+  action: EpsonCleanAction,
+  opts: EpsonCtrlOptions & {
+    group?: 'all' | 'black' | 'color';
+    level?: string;
+    /** How long to wait for the printer to leave idle / to finish, and how often to ask. */
+    startMs?: number;
+    watchMs?: number;
+    pollMs?: number;
+    onProgress?: (status: string, seconds: number) => void;
+  } = {},
+): Promise<FactoryCleanResult> {
+  const { log, transport = 'bare', group = 'all', level = 'normal' } = opts;
+  const payload = cleaningPayload(model, action, group, level);
+  if (payload === null) return { payload: null, accepted: false, reply: '', phase: 'not-sent', seconds: 0 };
+  const frame = factoryCommandFrame(model.readKey, 0x84, payload);
+  log?.('tx', `factory cleaning command 0x84, payload ${payload} (${transport}): ${hexOf(frame)}`);
+  const started = Date.now();
+  const replyBytes = await ctrlExchange(printer, [frame], transport, 1500, opts.host);
+  const reply = new TextDecoder('latin1').decode(replyBytes);
+  log?.('rx', explainEpsonReply(replyBytes));
+  const accepted = /:84:OK;?/.test(reply);
+  const base = { payload, accepted, reply };
+  const elapsed = () => Math.round((Date.now() - started) / 1000);
+  if (!accepted) return { ...base, phase: 'refused', seconds: elapsed() };
+  // Watched like EWR does: busy within the start window, idle again before the
+  // end of the watch; three silent status reads in a row mean the printer is gone.
+  const startMs = opts.startMs ?? 45_000;
+  const watchMs = opts.watchMs ?? 600_000;
+  const pollMs = opts.pollMs ?? 3_000;
+  let sawBusy = false;
+  let silent = 0;
+  while (Date.now() - started < watchMs) {
+    await new Promise(resolve => setTimeout(resolve, pollMs));
+    const statusBytes = await ctrlExchange(printer, [epsonCtrlBytes('st', 1)], transport, 1200, opts.host);
+    const st = parseSt2Status(statusBytes);
+    const status = st?.status ?? '';
+    if (!st) {
+      silent += 1;
+      if (silent >= 3) return { ...base, phase: 'silent', seconds: elapsed() };
+      continue;
+    }
+    silent = 0;
+    opts.onProgress?.(status, elapsed());
+    if (/busy|printing|waiting|cleaning/i.test(status)) { sawBusy = true; continue; }
+    if (/error/i.test(status)) return { ...base, phase: 'error', seconds: elapsed() };
+    if (sawBusy) return { ...base, phase: 'done', seconds: elapsed() };
+    if (Date.now() - started > startMs) return { ...base, phase: 'never-started', seconds: elapsed() };
+  }
+  return { ...base, phase: 'timed-out', seconds: elapsed() };
 }
 
 /* ---------------- EEPROM dump / backup / restore / stats ------------- */
@@ -809,20 +902,37 @@ export function parseEepromBackup(text: string): EepromBackup {
   return data as EepromBackup;
 }
 
+/** The highest address a model's read frames can name: 0xFF with one address
+ *  byte, else the database's memory limit, else everything. */
+export function epsonReadLimit(model: EpsonModelEntry): number {
+  if (model.addrBytes?.read === 1) return 0xff;
+  return model.memHigh ?? 0xffff;
+}
+
+function reachable(model: EpsonModelEntry, a: number): boolean {
+  return Number.isInteger(a) && a >= 0 && a <= epsonReadLimit(model);
+}
+
 /**
  * Addresses a backup should cover: counters and stats live in 0..511, plus
- * everything the model's reset map, counters and serial range name when it
- * sits higher (ET series keep the serial near 1604, photo models the pads
- * near 535).
+ * everything the model names when it sits higher — the reset map and its
+ * completion byte, the counters, the statistics, the serial, the first-use
+ * date, the fatal-error slots and the identity bytes (ET series keep the
+ * serial near 1604, photo models the pads at 535) — within what the model's
+ * read frames can reach.
  */
 export function epsonBackupAddresses(model: EpsonModelEntry): number[] {
   const addrs = new Set<number>();
   for (let a = 0; a <= 511; a++) addrs.add(a);
   for (const a of Object.keys(model.rawReset)) addrs.add(parseInt(a, 10));
+  for (const a of Object.keys(model.resetCommit ?? {})) addrs.add(parseInt(a, 10));
   for (const { counter } of epsonWasteCounters(model)) for (const a of counter.oids) addrs.add(a);
   for (const list of Object.values(model.stats ?? {})) for (const a of list) addrs.add(a);
-  for (const a of model.serial ?? []) addrs.add(a);
-  return [...addrs].sort((a, b) => a - b);
+  for (const a of protectedAddresses(model)) addrs.add(a);
+  for (const a of model.firstUse ?? []) addrs.add(a);
+  for (const slot of model.fatal ?? []) for (const a of slot.oids) addrs.add(a);
+  for (const a of model.fatalLog ?? []) addrs.add(a);
+  return [...addrs].filter(a => reachable(model, a)).sort((a, b) => a - b);
 }
 
 /**
@@ -840,11 +950,13 @@ export async function epsonDumpEeprom(
   const transport = opts.transport ?? 'bare';
   const chunk = Math.min(Math.max(opts.chunk ?? 32, 1), 64);
   const values = new Map<number, number>();
-  const total = addresses.length;
+  // An address the read frames cannot name is not asked for.
+  const wanted = addresses.filter(a => reachable(model, a));
+  const total = wanted.length;
   let done = 0;
-  for (let i = 0; i < addresses.length; i += chunk) {
-    const addrs = addresses.slice(i, i + chunk);
-    const frames = addrs.map(a => eepromReadFrame(model.readKey, a));
+  for (let i = 0; i < wanted.length; i += chunk) {
+    const addrs = wanted.slice(i, i + chunk);
+    const frames = addrs.map(a => eepromReadFrame(model.readKey, a, model.addrBytes?.read ?? 2));
     const reply = await ctrlExchange(printer, frames, transport, 1500, opts.host);
     for (const r of parseEepromReads(reply)) values.set(r.addr, r.value);
     done += addrs.length;
@@ -853,36 +965,71 @@ export async function epsonDumpEeprom(
   return { values, answered: values.size, requested: total };
 }
 
+/** A byte a restore left alone, and why: the unit's own identity (serial,
+ *  head ID, MAC, USB IDs — they belong to the printer, not to a backup; EWR
+ *  never writes them either) or an address the model's write frame cannot name. */
+export interface EepromRestoreSkip {
+  addr: number;
+  reason: 'identity' | 'unencodable';
+}
+
 /**
- * Restore a backup: write every byte back (chunked). Only addresses in
- * the file are touched; the writeKey comes from the CURRENT model entry,
- * so the backup's model must match what is selected.
+ * Restore a backup: write every byte back (chunked) except the unit's
+ * identity. Only addresses in the file are touched; the writeKey comes from
+ * the CURRENT model entry, so the backup's model must match what is selected.
+ * A read-only model (no write key) throws before anything is sent.
  */
 export async function epsonRestoreBackup(
   printer: string,
   model: EpsonModelEntry,
   backup: EepromBackup,
   opts: EpsonCtrlOptions & { chunk?: number } = {},
-): Promise<{ ok: boolean; okCount: number; naCount: number; total: number }> {
+): Promise<{ ok: boolean; okCount: number; naCount: number; total: number; skipped: EepromRestoreSkip[] }> {
+  if (!model.writeKey) throw new Error(`"${backup.model}" is a read-only model: the database has no write key for it.`);
   const transport = opts.transport ?? 'bare';
   const chunk = Math.min(Math.max(opts.chunk ?? 16, 1), 32);
-  const entries = Object.entries(backup.values).map(([a, v]) => ({ addr: parseInt(a, 10), value: v & 0xff }));
+  const writeBytes = model.addrBytes?.write ?? 2;
+  const identity = new Set(protectedAddresses(model));
+  const all = Object.entries(backup.values).map(([a, v]) => ({ addr: parseInt(a, 10), value: v & 0xff }));
+  const skipped: EepromRestoreSkip[] = all
+    .filter(e => identity.has(e.addr) || writeBytes === 1 && e.addr > 0xff)
+    .map(e => ({ addr: e.addr, reason: identity.has(e.addr) ? 'identity' as const : 'unencodable' as const }));
+  const entries = all.filter(e => !skipped.some(s => s.addr === e.addr));
+  if (skipped.length) opts.log?.('info', `restore leaves ${skipped.filter(s => s.reason === 'identity').length} identity byte(s) and ${skipped.filter(s => s.reason === 'unencodable').length} unreachable byte(s) alone`);
   let okCount = 0, naCount = 0;
   for (let i = 0; i < entries.length; i += chunk) {
     const part = entries.slice(i, i + chunk);
-    const frames = part.map(e => eepromWriteFrame(model.readKey, model.writeKey, e.addr, e.value));
+    const frames = part.map(e => eepromWriteFrame(model.readKey, model.writeKey, e.addr, e.value, writeBytes));
     const reply = await ctrlExchange(printer, frames, transport, 1500, opts.host);
     const { ok, na } = parseEepromStatus(reply);
     okCount += ok; naCount += na;
     opts.log?.('info', `restore ${Math.min(i + chunk, entries.length)}/${entries.length} — OK ${okCount} · NA ${naCount}`);
   }
-  return { ok: entries.length > 0 && okCount >= entries.length && naCount === 0, okCount, naCount, total: entries.length };
+  return { ok: entries.length > 0 && okCount >= entries.length && naCount === 0, okCount, naCount, total: entries.length, skipped };
 }
 
 export interface EpsonStatReading {
+  /** i18n key. */
   name: string;
+  /** The counter; null when an address did not answer or the row is textual. */
   value: number | null;
+  /** What the row shows instead of the number: a date, hex bytes, a MAC. */
+  text?: string;
+  /** A qualifier after the name ("printer · #1"). */
+  detail?: string;
 }
+
+/** Epson's packed date — 7 bits year since 2000, 4 bits month, 5 bits day
+ *  (epson_print_conf "First TI received time"); null when it is not a date. */
+export function decodeEpsonDate(value: number): string | null {
+  const year = 2000 + Math.floor(value / 512);
+  const month = Math.floor((value % 512) / 32);
+  const day = value % 32;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || year > 2150) return null;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+const hexBytes = (bytes: number[], sep = ' '): string => bytes.map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(sep);
 
 /** Big-endian counter across an address list: FIRST address = most
  *  significant byte (epson_print_conf get_stats shifts left through the
@@ -892,12 +1039,21 @@ export function bigEndianValue(bytes: Array<number | undefined | null>): number 
   return (bytes as number[]).reduce((acc, b) => (acc << 8) + b, 0) >>> 0;
 }
 
+/** Little-endian counter across an address list (EWR report counters and
+ *  fatal-error slots) — the opposite order of the stats tables. */
+export function littleEndianValue(bytes: Array<number | undefined | null>): number | null {
+  if (bytes.some(b => b === undefined || b === null)) return null;
+  return (bytes as number[]).reduce((acc, b, i) => acc + b * 256 ** i, 0);
+}
+
 /**
- * Read the model's statistics counters (page counts, cleaning counts,
- * first-use date…). Counters are big-endian across their address list:
- * the FIRST address holds the most significant byte (epson_print_conf
- * get_stats: total = (total << 8) + byte — note this is the opposite of
- * the waste counters).
+ * Read the model's statistics counters (page counts, cleaning counts…) in one
+ * exchange, then what the database knows besides them: the first-use date, the
+ * last fatal errors, and the unit's identity bytes (head ID, MAC, USB ID) as
+ * plain text. Counters are big-endian across their address list: the FIRST
+ * address holds the most significant byte (epson_print_conf get_stats:
+ * total = (total << 8) + byte — the opposite of the waste counters); the
+ * EWR slots are little-endian.
  */
 export async function epsonReadStats(
   printer: string,
@@ -906,16 +1062,43 @@ export async function epsonReadStats(
 ): Promise<EpsonStatReading[]> {
   const { log, transport = 'bare' } = opts;
   const stats = model.stats ?? {};
-  const allAddrs = [...new Set(Object.values(stats).flat())];
-  const frames = allAddrs.map(a => eepromReadFrame(model.readKey, a));
-  log?.('tx', `EEPROM read ${allAddrs.length} stat addresses (${transport})`);
+  const identity = model.identity ?? {};
+  const lists: number[][] = [
+    ...Object.values(stats),
+    model.firstUse ?? [],
+    ...(model.fatal ?? []).map(slot => slot.oids),
+    model.fatalLog ?? [],
+    identity.headId ?? [], identity.netId ?? [], identity.usbId ?? [],
+  ];
+  const allAddrs = [...new Set(lists.flat())].filter(a => reachable(model, a));
+  if (allAddrs.length === 0) return [];
+  const frames = allAddrs.map(a => eepromReadFrame(model.readKey, a, model.addrBytes?.read ?? 2));
+  log?.('tx', `EEPROM read ${allAddrs.length} addresses (${transport})`);
   const reply = await ctrlExchange(printer, frames, transport, 1500, opts.host);
   log?.('rx', explainEpsonReply(reply));
   const values = new Map<number, number>(parseEepromReads(reply).map(r => [r.addr, r.value]));
-  return Object.entries(stats).map(([name, addrs]) => ({
-    name,
-    value: bigEndianValue(addrs.map(a => values.get(a))),
-  }));
+  const bytes = (addrs: number[]) => addrs.map(a => values.get(a));
+  const text = (addrs: number[], sep = ' '): string | undefined =>
+    (addrs.some(a => values.get(a) === undefined) ? undefined : hexBytes(addrs.map(a => values.get(a)!), sep));
+  const out: EpsonStatReading[] = Object.entries(stats).map(([name, addrs]) => {
+    const value = bigEndianValue(addrs.map(a => values.get(a)));
+    // A packed Epson date among the stats reads as a date.
+    const date = value !== null && /first (use|ti received) (date|time)/i.test(name) ? decodeEpsonDate(value) : null;
+    return { name, value, text: date ?? undefined };
+  });
+  if (model.firstUse) {
+    const value = bigEndianValue(bytes(model.firstUse));
+    out.push({ name: 'First use date', value, text: value === null ? undefined : decodeEpsonDate(value) ?? undefined });
+  }
+  for (const slot of model.fatal ?? []) {
+    const code = littleEndianValue(bytes(slot.oids));
+    out.push({ name: 'Last fatal error', detail: `${slot.kind} · #${slot.slot}`, value: code, text: code === null ? undefined : `0x${code.toString(16).padStart(slot.oids.length * 2, '0').toUpperCase()}` });
+  }
+  if (model.fatalLog) out.push({ name: 'Fatal error log', value: null, text: text(model.fatalLog) });
+  if (identity.headId) out.push({ name: 'Head ID', value: null, text: text(identity.headId) });
+  if (identity.netId) out.push({ name: 'MAC address', value: null, text: text(identity.netId, '-') });
+  if (identity.usbId) out.push({ name: 'USB ID', value: null, text: text(identity.usbId) });
+  return out;
 }
 
 /* ---------------- cartridge chips / firmware / identity --------------- *

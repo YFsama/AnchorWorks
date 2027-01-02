@@ -1541,6 +1541,48 @@ function buildTopics(t: (k: string) => string): Topic[] {
       ),
     },
     {
+      id: 'print-cut-package',
+      category: t('Printing'),
+      title: t('Import a print-cut package'),
+      keywords: t('print cut package zip label sheet cut lines manifest cutcontour artwork import stamp edge kiss 印切包'),
+      body: () => (
+        <>
+          <P>
+            A print-cut package (印切包) is what a design pipeline hands over for print then
+            cut: a zip with the printed sheet and the cut lines that match it — a bitmap per
+            page, an SVG whose cut layer is in millimetres, and optionally a manifest.
+            Anchorworks opens it in one step and puts you in the Print dialog, ready to print.
+          </P>
+          <H>What it does</H>
+          <UL>
+            <li>The document becomes the package's sheet (A4, A3, …), with one artboard for it</li>
+            <li>The artwork lands at its true size and is locked in place, so the cut lines stay where they belong</li>
+            <li>The cut lines become cut paths, never canvas objects — nothing of them prints. <strong>CutContour</strong> cuts through, <strong>PerfCutContour</strong> is a kiss-cut; a README that says 半切 / 邮票边 makes every line a kiss-cut. Stamp edges keep their arcs (sampled to 0.02 mm)</li>
+            <li>The Print dialog opens on that sheet: its page, <em>Actual size</em>, no margin, no prep — the sheet already carries its bleed, and prep would grow the page</li>
+            <li>The toast sums it up: job id, sheet, how many cut lines of which kind, and how far the cut frame sits from each sheet edge — the numbers that decide whether registration marks fit</li>
+          </UL>
+          <H>Ways in</H>
+          <UL>
+            <li>Drop the zip anywhere on the window — or the files out of one, dropped together</li>
+            <li>File ▸ Import ▸ Import Print-cut Package…</li>
+            <li>The command palette</li>
+          </UL>
+          <H>Pages</H>
+          <P>
+            Pages that share one layout are not repeated: print that sheet N times. Pages that
+            differ are shown one at a time — <em>Next page</em> in the toast replaces the sheet,
+            exactly the way the print queue and the plotter see it.
+          </P>
+          <H>What the package should look like</H>
+          <UL>
+            <li>A <strong>manifest.json</strong> with the sheet, the pages and their files, the DPI and the cut kind — without it the package is read from its README and the SVG conventions</li>
+            <li>An SVG whose root says the sheet in millimetres and whose viewBox is in millimetres too; cut paths as absolute M / L / A / Z, no transforms</li>
+            <li>Registration marks are never part of the package — the cutter software adds them. Leave room for them: a cut frame 9.5 mm from the top edge cannot carry marks</li>
+          </UL>
+        </>
+      ),
+    },
+    {
       id: 'printer-status',
       category: t('Printing'),
       title: t('Printer status'),
@@ -1575,6 +1617,27 @@ function buildTopics(t: (k: string) => string): Topic[] {
             paths (1284.4 handshake, simple transport) follow for an Epson; they are never
             sent to another brand. The chip asks the focused network printer the same way
             every minute or so, and on Refresh.
+          </P>
+          <H>Konica Minolta bizhub</H>
+          <P>
+            Konica Minolta publishes no private MIB and gates its OpenAPI behind a developer
+            programme, so this tool reads a bizhub the way every monitor does: the standard
+            Printer-MIB, where it lists up to seventeen supplies (four toners, a drum and a
+            developer per colour, the fusing unit, the transfer belt, a filter), and IPP,
+            which a bizhub serves from its embedded web server on port 80 rather than 631.
+            The panel's own words — <em>Waste Toner Box is full</em>, <em>Drum Unit … near the
+            end of its life</em>, <em>Toner is running out</em>, the banner wait — become the
+            matching cards, with the bizhub's own steps on them ([Start Guidance] animates
+            every exchange; the C250i / C300i / C360i take WX-107 and TN-328 toner; a colour
+            that is out lets <em>Continue</em> print in black; each cartridge is tracked by
+            its chip). The <em>Tools</em> tab carries the <strong>bizhub guide</strong> for a
+            Konica Minolta: the service mode (Home → Utility → Counter → Display Keypad →
+            Stop 0 0 Stop 0 1, the CE password when enhanced security is on), the parts life
+            counters (Counter → Life), the meter counters, consumables, banner printing
+            (210–297 × 457.3–1200 mm through the bypass tray) and the SNMP / IPP settings the
+            tool depends on — each section with its source, and the note that none of it was
+            verified on a real C360i by this app. The address line has <em>Open the
+            printer's web page</em>, which is Web Connection on a bizhub.
           </P>
           <H>Paper trays</H>
           <P>
@@ -1621,6 +1684,19 @@ function buildTopics(t: (k: string) => string): Topic[] {
             then lists the raw bytes and shows no percentage. A factory reset finishes with
             the model's completion byte where it has one (the L3250 line does) — the log
             reports it next to the acknowledged writes.
+          </P>
+          <P>
+            <em>Check for updates</em> fetches EWR's current database; only a copy that
+            passes the checks is used (no newer schema than this build reads, at least 500
+            models, read and write keys agreeing with the base table on nine shared models
+            in ten) — otherwise the table in use stays and the line says why. Models EWR
+            lists without a write key are read-only here: counters and statistics read, reset
+            and restore disabled. The statistics also carry the first-use date, the last
+            fatal errors, the head ID and the MAC address; a restore never writes the
+            serial, head ID or MAC back. For a model that lists the payloads, the
+            <em>Print head</em> section offers a factory cleaning at the manufacturer's
+            levels and the ink charge (<em>Power cleaning</em> — far more ink, behind a
+            danger confirmation); the tool then watches the printer until it is idle again.
           </P>
           <H>Print debug</H>
           <UL>

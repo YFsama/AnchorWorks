@@ -134,7 +134,7 @@ describe('the virtual laser', () => {
     expect(row.host).toBe(VIRTUAL_LASER_HOST);
     expect(row.isNetwork).toBe(true);
     expect(virtualPrinterRow(VIRTUAL_LASER_ID).driver).toContain('C360i');
-    expect(LASER_SIM_SCENARIOS.map(s => s.id)).toEqual(['healthy', 'toner-low', 'tray-empty', 'paper-jam', 'trouble-code', 'printing', 'offline']);
+    expect(LASER_SIM_SCENARIOS.map(s => s.id)).toEqual(['healthy', 'toner-low', 'tray-empty', 'paper-jam', 'trouble-code', 'waste-full', 'drum-near-end', 'toner-out', 'banner-wait', 'printing', 'offline']);
   });
 
   it('reports a bizhub: four toners, a waste box, a drum, two A4 cassettes and a bypass', () => {
@@ -202,6 +202,25 @@ describe('the virtual laser', () => {
       const s = await pollPrinterStatus({ printer: VIRTUAL_LASER_ID, transport: 'virtual', shell: 'tauri', now: 7_000 });
       expect(s.issues.map(i => i.id), scenario).toContain(id);
     }
+  });
+
+  it('the panel-wording scenarios become specific issues with the bizhub’s own steps, never generic alerts', async () => {
+    const expected: Array<[Parameters<typeof setLaserScenario>[0], string, string, string[]]> = [
+      ['waste-full', 'printer-mib.waste-full', 'error', ['WX-107', 'Start Guidance']],
+      ['drum-near-end', 'printer-mib.unit-near-end', 'warn', ['Counter → Life']],
+      ['toner-out', 'printer-mib.supply-empty', 'error', ['[Continue]', 'TN-328K']],
+      ['banner-wait', 'printer-mib.banner-wait', 'ok', ['[Complete]', 'Banner Printing']],
+    ];
+    for (const [scenario, id, health, steps] of expected) {
+      setLaserScenario(scenario);
+      const s = await pollPrinterStatus({ printer: VIRTUAL_LASER_ID, transport: 'virtual', shell: 'tauri', now: 7_500 });
+      const hits = s.issues.filter(i => i.id === id);
+      expect(hits, scenario).toHaveLength(1); // one card: the alert table and the panel line do not repeat the supplies reading
+      expect(s.issues.some(i => i.id.startsWith('printer-mib.alert-')), scenario).toBe(false);
+      expect(s.health, scenario).toBe(health);
+      for (const step of steps) expect(hits[0]!.fixes.join(' '), `${scenario}: ${step}`).toContain(step);
+    }
+    setLaserScenario('healthy');
   });
 
   it('survives the cache: the compact copy keeps supplies and trays, and a spooler-only refresh re-diagnoses them', async () => {

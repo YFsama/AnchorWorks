@@ -38,7 +38,7 @@ import type { St2Status } from './epsonMaint';
 import type { PrinterMibStatus } from './printerMib';
 import { findTroubleCode, RECEPTACLE_HIGH_PERCENT, SUPPLY_LOW_PERCENT } from './printerMib';
 import { KM_CODES } from './printerKmCodes';
-import { KM_TROUBLE_ENTRY, MIB_CODES } from './printerMibCodes';
+import { KM_TROUBLE_ENTRY, KM_VENDOR_FIXES, MIB_CODES } from './printerMibCodes';
 
 export type ErrorFamily =
   | 'epson-panel' | 'epson-lights' | 'epson-st2'
@@ -1000,6 +1000,44 @@ const MIB_BIT_IDS: Record<string, string> = {
   outputNearFull: 'printer-mib.outputNearFull', outputFull: 'printer-mib.outputFull', inputTrayEmpty: 'printer-mib.inputTrayEmpty', overduePreventMaint: 'printer-mib.overduePreventMaint',
 };
 
+/**
+ * What the printer's own words in an alert or on the panel line mean — the
+ * wording Konica Minolta, Ricoh, Canon and HP MFPs share for consumables,
+ * paper and jams — as one of the printer-mib entries, or null when the text
+ * is nothing this knows (it then stays the generic alert card). A bizhub
+ * keeps its consumable messages in the alert table and on the panel line
+ * rather than in its supply levels, so this is where its toner, waste box
+ * and drum announcements become specific issues.
+ */
+export function classifyMibAlertText(text: string, severity: 'critical' | 'warning' | 'info' = 'warning'): string | null {
+  const t = text.toLowerCase();
+  const near = /near|almost|soon|approach|prepare|running out|running low|\blow\b/.test(t);
+  const over = /end of (its |the )?(life|service)|at the end|exhaust|\bover\b|replac|exchange|stopped|empty|\bno toner\b|out of toner|toner out|depleted/.test(t);
+  // Modes and routines, not conditions: a panel in toner-save mode or running a drum cleaning is fine.
+  if (/toner[- ]save|eco(nom)?|clean(ing)?|calibrat|adjust/.test(t)) return null;
+  if (/banner/.test(t)) return 'printer-mib.banner-wait';
+  if (/waste/.test(t)) return over || severity === 'critical' ? 'printer-mib.waste-full' : 'printer-mib.waste-near-full';
+  if (/drum|imaging unit|image unit|photoconductor|opc|fusing unit|fuser|transfer belt|transfer unit|developing unit|developer/.test(t)) {
+    const gone = over && !(near && !/replac|exchange|exhaust/.test(t));
+    return gone || severity === 'critical' ? 'printer-mib.unit-end' : 'printer-mib.unit-near-end';
+  }
+  if (/toner|ink/.test(t)) {
+    if (/not installed|not set|insert|missing/.test(t)) return 'printer-mib.markerSupplyMissing';
+    return over ? 'printer-mib.supply-empty' : 'printer-mib.supply-low';
+  }
+  if (/misfeed|jam/.test(t)) return 'printer-mib.jammed';
+  if (/(cover|door).*(open|clos)|open.*(cover|door)|close.*(cover|door)/.test(t)) return 'printer-mib.doorOpen';
+  if (/(paper|tray|cassette|bypass)/.test(t) && /empty|out of|no paper|not set|load|add|insert|set paper/.test(t)) return 'printer-mib.inputTrayEmpty';
+  if (/(tray|cassette)/.test(t) && /not (attached|installed|set)|missing|lift/.test(t)) return 'printer-mib.inputTrayMissing';
+  if (/call.*(service|engineer|representative)|service call|maintenance call|malfunction/.test(t)) return 'printer-mib.serviceRequested';
+  return null;
+}
+
+/** The colour a piece of panel wording names, to tell two alerts of one kind apart. */
+function textColour(text: string): string {
+  return /\b(cyan|magenta|yellow|black|blue|red)\b/.exec(text.toLowerCase())?.[1] ?? '';
+}
+
 function issue(entryId: string, detail?: string, overrides?: Partial<Pick<ErrorCodeEntry, 'title' | 'code' | 'severity'>>): Issue {
   const base = byId.get(entryId);
   if (!base) throw new Error(`unknown error-code entry ${entryId}`);
@@ -1101,11 +1139,28 @@ export function diagnose(input: DiagnoseInput): { issues: Issue[]; health: Print
     for (const alert of mib.alerts) {
       const code = findTroubleCode(alert.description) ?? findTroubleCode(alert.code);
       if (code) { trouble ??= code; continue; }
-      if (alert.severity === 'critical') add(issues, issue('printer-mib.alert-critical', alert.description || alert.code || alert.group));
-      else if (alert.severity === 'warning') add(issues, issue('printer-mib.alert-warning', alert.description || alert.code || alert.group));
+      const text = alert.description || alert.code || alert.group;
+      const specific = classifyMibAlertText(text, alert.severity);
+      // The supplies and trays above may already have said it with a level;
+      // the words then add nothing — unless they are about another colour.
+      const colour = textColour(text);
+      const said = specific ? issues.some(i => i.id === specific && (!colour || (i.detail ?? '').toLowerCase().includes(colour))) : true;
+      if (specific && !said) add(issues, issue(specific, text));
+      else if (!specific && alert.severity === 'critical') add(issues, issue('printer-mib.alert-critical', text));
+      else if (!specific && alert.severity === 'warning') add(issues, issue('printer-mib.alert-warning', text));
     }
     if (trouble) add(issues, issue('km-panel.trouble', trouble));
+    // The panel line says what the machine wants now; when the alert table
+    // has nothing of its own, its words are read the same way.
+    if (mib.display && !trouble) {
+      const panel = classifyMibAlertText(mib.display, 'warning');
+      if (panel && !issues.some(i => i.id === panel || i.id.startsWith('km-panel'))) add(issues, issue(panel, mib.display));
+    }
     if (mib.state === 'printing') add(issues, issue('spooler.printing'));
+    // What a bizhub does about it: the i-series panel has its own way with each of these.
+    if (mib.vendor === 'konica-minolta' || input.printer?.vendor === 'konica-minolta') {
+      for (const i of issues) { const extra = KM_VENDOR_FIXES[i.id]; if (extra) i.fixes = [...i.fixes, ...extra]; }
+    }
   }
 
   // --- Spooler flags -----------------------------------------------------

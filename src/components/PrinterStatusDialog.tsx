@@ -33,8 +33,10 @@ import { showConfirm } from '../lib/confirm';
 import { download } from '../lib/io';
 import { useEscapeClose } from '../lib/hooks/useEscapeClose';
 import { useFocusRestore } from '../lib/hooks/useFocusRestore';
-import { ensureEpsonModelDatabase, lookupEpsonModel } from '../lib/epsonModels';
+import { ensureEpsonModelDatabase, epsonWasteCounters, isReadOnlyModel, lookupEpsonModel } from '../lib/epsonModels';
 import { useEpsonModelNames } from '../lib/hooks/useEpsonModelNames';
+import { EpsonModelDatabaseStatus } from './EpsonModelDatabaseStatus';
+import { EpsonCleanTools } from './EpsonCleanTools';
 import {
   buildD4Command, epsonBackupAddresses, epsonResetWastePermanent, epsonResetWasteTemporary, epsonReadWaste, epsonReadStats,
   epsonDumpEeprom, epsonRestoreBackup, makeEepromBackup, parseEepromBackup, guessEpsonModel, hostFromPortName,
@@ -57,9 +59,12 @@ import {
   type PrinterSnapshot, type PrinterStatusTab, type SpoolerJob, type SpoolerPrinterStatus, type StatusLogFn, type StatusPrinterList, type StatusTransport,
 } from '../lib/printerStatus';
 import {
-  RECEPTACLE_HIGH_PERCENT, SUPPLY_COLORS, SUPPLY_LOW_PERCENT, SUPPLY_TYPE_LABEL, readNetworkStatus, trayLabel, type MibSupply, type MibTray,
+  RECEPTACLE_HIGH_PERCENT, SUPPLY_COLORS, SUPPLY_LOW_PERCENT, SUPPLY_TYPE_LABEL, printerWebUrl, readNetworkStatus, trayLabel, type MibSupply, type MibTray,
 } from '../lib/printerMib';
 import { LASER_SIM_SCENARIOS, getLaserScenario, isVirtualLaser, setLaserScenario as applyLaserScenario, type LaserScenario } from '../lib/virtualLaser';
+import { isKonicaMinolta } from '../lib/printerKm';
+import { KmGuide } from './KmGuide';
+import { openExternal } from '../lib/errorLog';
 import { listDriverTrays, setDriverTray, trayDisplayName, type TrayList } from '../lib/printerTrays';
 import { printerStatusLabelKey } from '../lib/systemPrinters';
 import {
@@ -328,6 +333,7 @@ export default function PrinterStatusDialog() {
 
   const runReadWaste = async () => {
     if (!needTarget() || !modelEntry) { if (!modelEntry) toast.warn(t('Pick the printer model first — the EEPROM read keys are model-specific.')); return; }
+    if (epsonWasteCounters(modelEntry).length === 0) { toast.warn(t('This model has no waste-counter addresses in the database — it is read-only here.')); return; }
     setBusy(true);
     setWaste(null);
     try {
@@ -364,6 +370,7 @@ export default function PrinterStatusDialog() {
 
   const runFactoryReset = async () => {
     if (!needTarget() || !modelEntry) { if (!modelEntry) toast.warn(t('Pick the printer model first — the EEPROM read keys are model-specific.')); return; }
+    if (isReadOnlyModel(modelEntry)) { toast.warn(t('This model is read-only here: the database has no reset for it.')); return; }
     const n = Object.keys(modelEntry.rawReset).length;
     const first = await showConfirm({
       title: t('Factory reset'), danger: true, confirmLabel: t('Continue'),
@@ -418,6 +425,7 @@ export default function PrinterStatusDialog() {
       if (!await showConfirm({ title: t('Restore backup'), danger: true, confirmLabel: t('Write'), message: `${t('Restore writes')} ${n} ${t('EEPROM bytes from the backup. Continue?')} (${backup.savedAt})` })) return;
       setBusy(true);
       const r = await epsonRestoreBackup(printer, modelEntry, backup, { transport: toolTransport, log: logFn, host: host.trim() || undefined });
+      if (r.skipped.length) push('info', tf('{n} byte(s) left alone — the printer’s own serial, head ID and MAC are never written back.', { n: r.skipped.length }));
       push(r.ok ? 'info' : 'err', `${t('Writes acknowledged')}: ${r.okCount}/${r.total}${r.naCount > 0 ? ` · NA ${r.naCount}` : ''}`);
     } catch (e) {
       push('err', (e as Error).message);
@@ -572,6 +580,9 @@ export default function PrinterStatusDialog() {
   const trays: MibTray[] = mib?.trays ?? [];
   const shownTrays = !virtual && driverTrays?.printer === printer ? driverTrays.list : null;
   const viaLabel = snapshot?.network === 'ipp' ? 'IPP' : snapshot?.network === 'snmp' ? 'SNMP' : null;
+  // The device's own web page (a bizhub's Web Connection): counters, consumables and network settings.
+  const webUrl = virtual ? null : printerWebUrl(snapshotHost);  const isKonica = isKonicaMinolta(snapshot?.vendor ?? selected?.vendor, selected?.name);
+
   const hostSourceLabel = snapshot?.hostSource === 'wsd' ? t('WSD device registry')
     : snapshot?.hostSource === 'tcpip-port' ? t('TCP/IP port')
     : snapshot?.hostSource === 'name' || snapshot?.hostSource === 'port' ? t('port name') : '';
@@ -838,6 +849,9 @@ export default function PrinterStatusDialog() {
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[10px] text-muted" data-printer-network={snapshot?.network ?? 'none'}>
                     <span>{t('Address')}: <span className="font-mono text-ink/80">{snapshotHost}</span>{hostSourceLabel ? ` · ${t('found via')} ${hostSourceLabel}` : ''}</span>
                     {viaLabel && <span>· {tf('answered via {via}', { via: viaLabel })}{snapshot?.st2 && snapshot.answeredVia && snapshot.answeredVia !== 'snmp' ? ` + ${snapshot.answeredVia === 'd4' ? '1284.4' : t('Simple transport')}` : ''}</span>}
+                    {webUrl && (
+                      <button type="button" className="btn py-0! px-1.5! text-[10px]!" onClick={() => { void openExternal(webUrl); }} data-printer-webpage={webUrl}>{t('Open the printer’s web page')}</button>
+                    )}
                   </div>
                 )}
                 {snapshot?.probeError && !virtual && (
@@ -1042,6 +1056,7 @@ export default function PrinterStatusDialog() {
                 <span>{t('Maintenance commands go straight to the printer. Reading is safe; resets rewrite persistent counters. Run a reset only right after servicing the pads or replacing the maintenance box.')}</span>
               </div>
               {!isEpsonQueue && <div className="text-[10px] text-muted">{t('Ink and reset tools support Epson printers')}</div>}
+              {isKonica && <KmGuide host={virtual ? null : snapshotHost} />}
 
               <section className="rounded border border-border bg-panel2 px-2 py-1.5">
                 <div className="field-label mb-1">{t('Prerequisites')}</div>
@@ -1056,8 +1071,17 @@ export default function PrinterStatusDialog() {
                   <input type="text" className="input font-mono flex-1 min-w-[180px]" value={serial} onChange={e => setSerial(e.target.value)} placeholder={t('Serial number (filled from the status block)')} aria-label={t('Serial number')} spellCheck={false} />
                 </div>
                 {modelEntry && (
-                  <div className="mt-1 text-[10px] text-muted tabular-nums">{t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]} · {t('main counter')} {modelEntry.mainWaste.oids.join(',')}{modelEntry.mainWaste.divider !== undefined ? ` ÷ ${modelEntry.mainWaste.divider}` : ` · ${t('scale unknown')}`}</div>
+                  <div className="mt-1 text-[10px] text-muted tabular-nums" data-printer-model-info={isReadOnlyModel(modelEntry) ? 'read-only' : 'reset'}>
+                    {t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]}
+                    {modelEntry.mainWaste.oids.length > 0
+                      ? ` · ${t('main counter')} ${modelEntry.mainWaste.oids.join(',')}${modelEntry.mainWaste.divider !== undefined ? ` ÷ ${modelEntry.mainWaste.divider}` : ` · ${t('scale unknown')}`}`
+                      : ` · ${t('no counter known')}`}
+                    {modelEntry.addrBytes && ` · ${t('1-byte EEPROM addresses')}`}
+                    {modelEntry.conflict && ` · ${t('sources disagree on this model’s reset data — back up first')}`}
+                    {isReadOnlyModel(modelEntry) && ` · ${t('read-only: the database has no reset for this model')}`}
+                  </div>
                 )}
+                <EpsonModelDatabaseStatus />
                 <label className="mt-1.5 flex items-center gap-1 text-[10px] text-muted">
                   <input type="checkbox" checked={readWaste} onChange={e => setReadWaste(e.target.checked)} />
                   {t('Read the waste counters on every refresh (slower)')}
@@ -1067,9 +1091,9 @@ export default function PrinterStatusDialog() {
               <section>
                 <div className="field-label mb-1 flex items-center gap-1"><Recycle size={11} aria-hidden="true" />{t('Waste ink pad')}</div>
                 <div className="grid grid-cols-3 gap-1">
-                  <ToolButton icon={<HardDriveDownload size={12} aria-hidden="true" className="text-success" />} label={t('Read counters')} disabled={busy || !printer || !modelEntry} onClick={() => { void runTool('read-waste'); }} tool="read-waste" />
+                  <ToolButton icon={<HardDriveDownload size={12} aria-hidden="true" className="text-success" />} label={t('Read counters')} disabled={busy || !printer || !modelEntry || epsonWasteCounters(modelEntry).length === 0} onClick={() => { void runTool('read-waste'); }} tool="read-waste" />
                   <ToolButton icon={<Timer size={12} aria-hidden="true" className="text-warn" />} label={t('Temporary reset')} disabled={busy || !printer} onClick={() => { void runTool('temp-reset'); }} tool="temp-reset" hint={t('Clears the error until power-off; needs only the serial')} />
-                  <ToolButton icon={<Recycle size={12} aria-hidden="true" className="text-danger" />} label={t('Factory reset')} disabled={busy || !printer || !modelEntry} onClick={() => { void runTool('factory-reset'); }} tool="factory-reset" hint={t('Rewrites the EEPROM counters to factory state')} danger />
+                  <ToolButton icon={<Recycle size={12} aria-hidden="true" className="text-danger" />} label={t('Factory reset')} disabled={busy || !printer || !modelEntry || isReadOnlyModel(modelEntry)} onClick={() => { void runTool('factory-reset'); }} tool="factory-reset" hint={t('Rewrites the EEPROM counters to factory state')} danger />
                 </div>
                 {waste && (
                   <div className="mt-1.5 rounded border border-border bg-panel2 px-2 py-1.5 text-[10px]" role="status">
@@ -1090,7 +1114,7 @@ export default function PrinterStatusDialog() {
                 <div className="field-label mb-1 flex items-center gap-1"><HardDriveDownload size={11} aria-hidden="true" />{t('EEPROM')}</div>
                 <div className="grid grid-cols-3 gap-1">
                   <ToolButton icon={<Save size={12} aria-hidden="true" className="text-[#5b9cff]" />} label={t('Back up EEPROM')} disabled={busy || !printer || !modelEntry} onClick={() => { void runTool('eeprom-backup'); }} tool="eeprom-backup" hint={t('Reads the EEPROM counters and saves a JSON backup you can restore later')} />
-                  <ToolButton icon={<Upload size={12} aria-hidden="true" className="text-[#5b9cff]" />} label={t('Restore backup')} disabled={busy || !printer || !modelEntry} onClick={() => restoreInputRef.current?.click()} tool="eeprom-restore" hint={t('Writes a previously saved backup back to the EEPROM')} />
+                  <ToolButton icon={<Upload size={12} aria-hidden="true" className="text-[#5b9cff]" />} label={t('Restore backup')} disabled={busy || !printer || !modelEntry || isReadOnlyModel(modelEntry)} onClick={() => restoreInputRef.current?.click()} tool="eeprom-restore" hint={t('Writes a previously saved backup back to the EEPROM')} />
                   <ToolButton icon={<BarChart3 size={12} aria-hidden="true" className="text-[#5b9cff]" />} label={t('Read statistics')} disabled={busy || !printer || !modelEntry} onClick={() => { void runStats(); }} tool="stats" hint={t('Page, cleaning and usage counters from the EEPROM')} />
                 </div>
                 <input ref={restoreInputRef} type="file" accept=".json,application/json" hidden onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void onRestoreFile(file); }} />
@@ -1099,8 +1123,8 @@ export default function PrinterStatusDialog() {
                     <div className="field-label mb-1!">{t('Statistics')}</div>
                     {stats.map((s, i) => (
                       <div key={i} className="flex items-center justify-between gap-2">
-                        <span className="truncate text-muted">{t(s.name)}</span>
-                        <span className="shrink-0 tabular-nums">{s.value === null ? '—' : s.value.toLocaleString()}</span>
+                        <span className="truncate text-muted">{t(s.name)}{s.detail ? ` · ${s.detail}` : ''}</span>
+                        <span className="shrink-0 font-mono tabular-nums">{s.text ?? (s.value === null ? '—' : s.value.toLocaleString())}</span>
                       </div>
                     ))}
                   </div>
@@ -1113,6 +1137,9 @@ export default function PrinterStatusDialog() {
                   <ToolButton icon={<FlaskConical size={12} aria-hidden="true" className="text-success" />} label={t('Head cleaning')} disabled={busy || !printer} onClick={() => { void runTool('head-clean'); }} tool="head-clean" hint={t('Cleaning cycle through the D4 transport (new-generation models)')} />
                   <ToolButton icon={<ListChecks size={12} aria-hidden="true" className="text-success" />} label={t('Nozzle check')} disabled={busy || !printer} onClick={() => { void runTool('nozzle-check'); }} tool="nozzle-check" hint={t('Prints the diagnostic grid so clogged nozzles show up')} />
                 </div>
+                {modelEntry && (
+                  <EpsonCleanTools printer={printer} model={modelEntry} transport={toolTransport} host={host.trim() || undefined} log={logFn} disabled={busy} onBusy={setBusy} />
+                )}
                 <button type="button" className="btn mt-1.5 flex items-center gap-1 text-[10px]!" onClick={() => { void runTool('raw-workbench'); }}>
                   <ExternalLink size={10} aria-hidden="true" />{t('Open the Epson maintenance workbench for raw commands')}
                 </button>

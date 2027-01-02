@@ -23,7 +23,7 @@ export const VIRTUAL_LASER_NAME = 'KONICA MINOLTA bizhub C360i (Virtual)';
 /** The address the demo "answers" on — shown like a discovered one. */
 export const VIRTUAL_LASER_HOST = '192.0.2.60';
 
-export type LaserScenario = 'healthy' | 'toner-low' | 'tray-empty' | 'paper-jam' | 'trouble-code' | 'printing' | 'offline';
+export type LaserScenario = 'healthy' | 'toner-low' | 'tray-empty' | 'paper-jam' | 'trouble-code' | 'printing' | 'offline' | 'waste-full' | 'drum-near-end' | 'toner-out' | 'banner-wait';
 
 /** i18n keys of the laser scenarios, in display order. */
 export const LASER_SIM_SCENARIOS: ReadonlyArray<{ id: LaserScenario; label: string }> = [
@@ -32,6 +32,10 @@ export const LASER_SIM_SCENARIOS: ReadonlyArray<{ id: LaserScenario; label: stri
   { id: 'tray-empty', label: 'Tray 2 out of paper' },
   { id: 'paper-jam', label: 'Paper jam' },
   { id: 'trouble-code', label: 'Trouble code on the panel' },
+  { id: 'waste-full', label: 'Waste toner box full' },
+  { id: 'drum-near-end', label: 'Drum near its end' },
+  { id: 'toner-out', label: 'Colour toner out' },
+  { id: 'banner-wait', label: 'Waiting for banner paper' },
   { id: 'printing', label: 'Printing' },
   { id: 'offline', label: 'Printer offline' },
 ];
@@ -56,6 +60,8 @@ export function laserCoarseStatus(id: LaserScenario = scenario): string {
     case 'tray-empty': return 'paper-out';
     case 'paper-jam': return 'paper-jam';
     case 'trouble-code': return 'error';
+    case 'waste-full': return 'error';
+    case 'toner-out': return 'error';
     case 'printing': return 'printing';
     case 'offline': return 'offline';
     default: return 'idle';
@@ -73,12 +79,12 @@ export function virtualLaserMib(id: LaserScenario = scenario): PrinterMibStatus 
     description: 'KONICA MINOLTA C360iSeriesPCL', sysObjectID: '1.3.6.1.4.1.18334.1.1.1.2.1.210.2.1',
     state: 'idle', errorBits: [], reasons: [],
     supplies: [
-      { index: 1, name: 'Toner Cartridge Black TN-322K', type: 'toner', color: 'K', percent: 68, level: 68, max: 100, receptacle: false },
-      { index: 2, name: 'Toner Cartridge Cyan TN-322C', type: 'toner', color: 'C', percent: 23, level: 23, max: 100, receptacle: false },
-      { index: 3, name: 'Toner Cartridge Magenta TN-322M', type: 'toner', color: 'M', percent: 41, level: 41, max: 100, receptacle: false },
-      { index: 4, name: 'Toner Cartridge Yellow TN-322Y', type: 'toner', color: 'Y', percent: 77, level: 77, max: 100, receptacle: false },
-      { index: 5, name: 'Waste Toner Box T-12', type: 'wasteToner', color: 'other', percent: 34, level: 34, max: 100, receptacle: true },
-      { index: 6, name: 'Drum Unit IU-322', type: 'opc', color: 'other', percent: 81, level: 81, max: 100, receptacle: false },
+      { index: 1, name: 'Toner Cartridge Black TN-328K', type: 'toner', color: 'K', percent: 68, level: 68, max: 100, receptacle: false },
+      { index: 2, name: 'Toner Cartridge Cyan TN-328C', type: 'toner', color: 'C', percent: 23, level: 23, max: 100, receptacle: false },
+      { index: 3, name: 'Toner Cartridge Magenta TN-328M', type: 'toner', color: 'M', percent: 41, level: 41, max: 100, receptacle: false },
+      { index: 4, name: 'Toner Cartridge Yellow TN-328Y', type: 'toner', color: 'Y', percent: 77, level: 77, max: 100, receptacle: false },
+      { index: 5, name: 'Waste Toner Box WX-107', type: 'wasteToner', color: 'other', percent: 34, level: 34, max: 100, receptacle: true },
+      { index: 6, name: 'Drum Unit Black', type: 'opc', color: 'other', percent: 81, level: 81, max: 100, receptacle: false },
     ],
     trays: [
       { index: 1, name: 'Tray 1', media: 'A4', dimsMm: [210, 297], percent: 62, capacity: 500, level: 310, capacityUnit: 'sheets', status: { available: true, nonCritical: false, critical: false, offline: false, transitioning: false, raw: 0 }, type: 'Removable tray' },
@@ -121,6 +127,27 @@ export function virtualLaserMib(id: LaserScenario = scenario): PrinterMibStatus 
       tray(1).percent = 60;
       tray(1).level = 300;
       tray(1).status = { available: true, nonCritical: false, critical: false, offline: false, transitioning: false, raw: 6 };
+      break;
+    // What the i-series panel says, in its own words — the bizhub keeps its
+    // consumable announcements on the panel line and in the alert table.
+    case 'waste-full':
+      toner(5).percent = toner(5).level = 100;
+      out.alerts.push(alert('critical', 'Supplies', 'Receptacle full', 'Waste Toner Box is full. Replace it with a new one.'));
+      out.display = 'Replace Waste Toner Box';
+      break;
+    case 'drum-near-end':
+      toner(6).percent = toner(6).level = 6;
+      out.alerts.push(alert('warning', 'Supplies', 'Unit near its end of life', 'Drum Unit Black is near the end of its life. Prepare a new one.'));
+      break;
+    case 'toner-out':
+      toner(2).percent = toner(2).level = 0;
+      out.errorBits = ['noToner'];
+      out.alerts.push(alert('critical', 'Supplies', 'Supply empty', 'Toner Cartridge Cyan is empty. Replace it.'));
+      out.display = 'Replace Toner Cartridge (Cyan)';
+      break;
+    case 'banner-wait':
+      out.alerts.push(alert('info', 'Printer', 'Other', 'Banner printing: set the paper in the Bypass Tray, then tap [Complete].'));
+      out.display = 'Banner: set paper in Bypass Tray';
       break;
     case 'offline':
       out.state = 'offline';

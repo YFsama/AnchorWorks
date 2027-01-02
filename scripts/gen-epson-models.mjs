@@ -6,16 +6,18 @@
  *      table, alias and same-as entries expanded with that project's merge
  *      semantics ({**target, **self})  →  src/lib/epsonModelsData.ts (base table,
  *      loaded at startup)
- *   2. EWR database.json (RxNaison/Epson-Waste-Reset, Apache-2.0) — every model the
- *      base table lacks that has a 2-byte read key, a write key and reset addresses
- *      →  src/lib/epsonModelsEwr.ts (lazy chunk)
+ *   2. EWR database.json (RxNaison/Epson-Waste-Reset, Apache-2.0) — every model
+ *      the base table lacks, converted by src/lib/epsonEwr.ts, the same code that
+ *      converts a copy downloaded at run time  →  src/lib/epsonModelsEwr.ts (a
+ *      lazy chunk; the app can replace it with a newer download)
  *
  * Usage: node scripts/gen-epson-models.mjs <epson_print_conf.py> <database.json>
  *
  * Both inputs are read as text and data only — never imported or executed. The
  * Python literal subset of PRINTER_CONFIG is parsed by a small recursive-descent
- * reader below.
+ * reader below. Needs Node 23.6+ (type stripping loads epsonEwr.ts as is).
  */
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -86,7 +88,7 @@ function parsePrinterConfig(text) {
   return value();
 }
 
-const MAPPED_EPC_FIELDS = new Set(['read_key', 'write_key', 'main_waste', 'borderless_waste', 'third_waste', 'raw_waste_reset', 'waste_reset_commit', 'stats', 'serial_number', 'alias', 'same-as']);
+const MAPPED_EPC_FIELDS = new Set(['read_key', 'write_key', 'main_waste', 'borderless_waste', 'third_waste', 'raw_waste_reset', 'waste_reset_commit', 'stats', 'serial_number', 'printer_head_id_h', 'printer_head_id_f', 'wifi_mac_address', 'last_printer_fatal_errors', 'alias', 'same-as']);
 
 function entryFromEpc(m) {
   const counter = (c) => ({ oids: c.oids, divider: c.divider });
@@ -101,6 +103,14 @@ function entryFromEpc(m) {
   if (m.waste_reset_commit) entry.resetCommit = { ...m.waste_reset_commit };
   if (m.stats && Object.keys(m.stats).length) entry.stats = m.stats;
   if (m.serial_number) entry.serial = m.serial_number;
+  // Identity bytes (read for information, never written back) and the
+  // fatal-error log, where upstream knows them.
+  const headId = [...(m.printer_head_id_h ?? []), ...(m.printer_head_id_f ?? [])];
+  const identity = {};
+  if (headId.length) identity.headId = headId;
+  if (m.wifi_mac_address?.length) identity.netId = m.wifi_mac_address;
+  if (Object.keys(identity).length) entry.identity = identity;
+  if (m.last_printer_fatal_errors?.length) entry.fatalLog = m.last_printer_fatal_errors;
   entry.source = 'epson_print_conf';
   return entry;
 }
@@ -135,139 +145,10 @@ function buildBase(table) {
   return { out, skipped: [...skippedFields], incomplete };
 }
 
-/* ---------------- EWR database ------------------------------------------ */
-
-const norm = (s) => String(s).toUpperCase().replace(/[\s\-_/]/g, '').replace(/^EPSON/, '');
-
-/** Splits "ET-2812/2814/2816/2818" or "Epson L18050/L18058" into full model names. */
-function expandEwrName(raw) {
-  const parts = String(raw).split('/').map(s => s.trim()).filter(Boolean);
-  if (!parts.length) return [];
-  const first = parts[0].replace(/^Epson\s+/i, '');
-  // A bare number ("2814") continues the first name's letter prefix ("ET-").
-  const prefix = (first.match(/^[^0-9]*/) ?? [''])[0];
-  return parts.map((p, idx) => {
-    const q = p.replace(/^Epson\s+/i, '');
-    return idx > 0 && /^[0-9]/.test(q) ? prefix + q : q;
-  });
-}
-
-const ACRONYM = { cd: 'CD', r: 'R', ti: 'TI', usb: 'USB', lan: 'LAN' };
-
-/** "total_print_cd_r_counter" → "Total print CD-R counter"; words after
- *  "counter" become a " - Suffix" ("total_print_page_counter_mono" →
- *  "Total print page counter - Mono") — the base table's spelling. */
-function humanizeReportKey(key) {
-  const words = String(key).split('_').filter(Boolean);
-  const out = [];
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    if (w === 'cd' && words[i + 1] === 'r') { out.push('CD-R'); i++; continue; }
-    out.push(ACRONYM[w] ?? (i === 0 ? w.charAt(0).toUpperCase() + w.slice(1) : w));
-  }
-  const text = out.join(' ');
-  const m = /^(.* counter) (.+)$/.exec(text);
-  return m ? `${m[1]} - ${m[2].charAt(0).toUpperCase()}${m[2].slice(1)}` : text;
-}
-
-function counterFromEwr(c) {
-  const parts = [];
-  let plainIndex = 0;
-  for (const b of c.bytes ?? []) {
-    if (typeof b === 'object' && b !== null) {
-      parts.push({ addr: b.addr, mask: b.mask ?? 255, weight: b.weight ?? 1 });
-    } else {
-      // A bare address list is a plain little-endian integer (EWR CounterByte).
-      parts.push({ addr: b, mask: 255, weight: 256 ** plainIndex });
-      plainIndex += 1;
-    }
-  }
-  const counter = { oids: [...new Set(parts.map(p => p.addr))] };
-  // The plain model (every byte unmasked, weights 1/256/65536…) needs no parts.
-  if (parts.some((p, i) => p.mask !== 255 || p.weight !== 256 ** i)) counter.parts = parts;
-  // EWR's max is the value at 100 %; the app's divider is the value per percent.
-  if (c.max > 0) counter.divider = Math.round(c.max * 100) / 10000;
-  return counter;
-}
-
-function entryFromEwr(m) {
-  const entry = {
-    readKey: [m.rkey & 0xff, (m.rkey >>> 8) & 0xff],
-    writeKey: m.wkey1,
-  };
-  const rawReset = {};
-  const zeroAddrs = [];
-  const allAddrs = [];
-  for (const g of m.pad_groups ?? []) {
-    (g.addresses ?? []).forEach((a, i) => {
-      const v = g.reset?.[i];
-      if (v === undefined) return;
-      if (a in rawReset && rawReset[a] !== v) throw new Error('reset conflict');
-      rawReset[a] = v;
-      allAddrs.push(a);
-      if (v === 0) zeroAddrs.push(a);
-    });
-  }
-  entry.rawReset = rawReset;
-  const counters = (m.pad_groups ?? []).flatMap(g => g.counters ?? []);
-  const byDesc = (re) => counters.find(c => re.test(c.desc ?? ''));
-  const main = byDesc(/^main/i);
-  const platen = byDesc(/platen|borderless/i);
-  const third = byDesc(/counter\s*3$/i);
-  // No counter definition: the pad bytes are known (they are what the reset
-  // zeroes) but not their scale — the entry stays usable for reset/backup.
-  entry.mainWaste = main ? counterFromEwr(main) : { oids: [...new Set(zeroAddrs.length ? zeroAddrs : allAddrs)] };
-  if (platen) entry.borderlessWaste = counterFromEwr(platen);
-  if (third) entry.thirdWaste = counterFromEwr(third);
-  const extras = counters.filter(c => c !== main && c !== platen && c !== third && /counter\s*[4-9]$/i.test(c.desc ?? ''));
-  if (extras.length) entry.extraWaste = extras.map(counterFromEwr);
-  if (m.close?.length) {
-    entry.resetCommit = {};
-    for (const c of m.close) entry.resetCommit[c.addr] = c.and ?? c.value ?? 0xff;
-  }
-  const stats = {};
-  for (const r of m.report ?? []) {
-    if (!r.addresses?.length || r.addresses.some(a => typeof a !== 'number')) continue;
-    const label = humanizeReportKey(r.key);
-    // EWR lists counters least-significant byte first; the app's stats reader
-    // expects the most significant byte first (epson_print_conf order).
-    const addrs = [...r.addresses].reverse();
-    const key = label in stats && JSON.stringify(stats[label]) !== JSON.stringify(addrs) ? `${label} (2)` : label;
-    stats[key] = addrs;
-  }
-  if (Object.keys(stats).length) entry.stats = stats;
-  if (m.serial?.length) entry.serial = m.serial;
-  if (m.mem_high > 0) entry.memHigh = m.mem_high;
-  entry.source = 'ewr';
-  return entry;
-}
-
-function buildEwr(db, baseNames) {
-  const taken = new Set(Object.keys(baseNames).map(norm));
-  const out = {};
-  const dropped = { oneByte: [], noKey: [], noPads: [], collision: [] };
-  for (const [name, own] of Object.entries(db.models ?? {})) {
-    const m = { ...(own.spec ? db.specs?.[own.spec] ?? {} : {}), ...own };
-    const names = expandEwrName(name);
-    if (m.rlen !== 2 || m.wlen !== 2) { dropped.oneByte.push(name); continue; }
-    if (!m.rkey || !m.wkey1) { dropped.noKey.push(name); continue; }
-    if (!m.pad_groups?.some(g => g.addresses?.length && g.reset?.length)) { dropped.noPads.push(name); continue; }
-    for (const a of m.aliases ?? []) names.push(...expandEwrName(a));
-    const entry = entryFromEwr(m);
-    for (const n of names) {
-      if (n.length < 3 || !/[0-9]/.test(n)) continue;
-      const k = norm(n);
-      if (taken.has(k)) { dropped.collision.push(n); continue; }
-      taken.add(k);
-      out[n] = entry;
-    }
-  }
-  return { out, dropped };
-}
-
 /* ---------------- emission ---------------------------------------------- */
 
 const q = (s) => JSON.stringify(String(s));
+const LIST = (v) => `[${v.join(', ')}]`;
 
 function counterLit(c) {
   const parts = [`oids: [${c.oids.join(', ')}]`];
@@ -276,21 +157,34 @@ function counterLit(c) {
   return `{ ${parts.join(', ')} }`;
 }
 
+function levelsLit(table) {
+  return `{ ${Object.entries(table).map(([k, v]) => `${q(k)}: [${v.join(', ')}]`).join(', ')} }`;
+}
+
 function entryLit(e) {
-  const parts = [`readKey: [${e.readKey.join(', ')}]`, `writeKey: ${q(e.writeKey)}`, `mainWaste: ${counterLit(e.mainWaste)}`];
+  const parts = [`readKey: [${e.readKey.join(', ')}]`, `writeKey: ${q(e.writeKey)}`];
+  if (e.addrBytes) parts.push(`addrBytes: { read: ${e.addrBytes.read}, write: ${e.addrBytes.write} }`);
+  parts.push(`mainWaste: ${counterLit(e.mainWaste)}`);
   if (e.borderlessWaste) parts.push(`borderlessWaste: ${counterLit(e.borderlessWaste)}`);
   if (e.thirdWaste) parts.push(`thirdWaste: ${counterLit(e.thirdWaste)}`);
   if (e.extraWaste) parts.push(`extraWaste: [${e.extraWaste.map(counterLit).join(', ')}]`);
   parts.push(`rawReset: { ${Object.entries(e.rawReset).map(([a, v]) => `${a}: ${v}`).join(', ')} }`);
-  if (e.resetCommit) parts.push(`resetCommit: { ${Object.entries(e.resetCommit).map(([a, v]) => `${a}: ${v}`).join(', ')} }`);
+  if (e.resetCommit && Object.keys(e.resetCommit).length) parts.push(`resetCommit: { ${Object.entries(e.resetCommit).map(([a, v]) => `${a}: ${v}`).join(', ')} }`);
   if (e.stats) parts.push(`stats: { ${Object.entries(e.stats).map(([k, v]) => `${q(k)}: [${v.join(', ')}]`).join(', ')} }`);
-  if (e.serial) parts.push(`serial: [${e.serial.join(', ')}]`);
+  if (e.serial) parts.push(`serial: ${LIST(e.serial)}`);
+  if (e.firstUse) parts.push(`firstUse: ${LIST(e.firstUse)}`);
+  if (e.fatal) parts.push(`fatal: [${e.fatal.map(f => `{ kind: ${q(f.kind)}, slot: ${f.slot}, oids: ${LIST(f.oids)} }`).join(', ')}]`);
+  if (e.fatalLog) parts.push(`fatalLog: ${LIST(e.fatalLog)}`);
+  if (e.identity) parts.push(`identity: { ${Object.entries(e.identity).map(([k, v]) => `${k}: ${LIST(v)}`).join(', ')} }`);
+  if (e.cleaning) parts.push(`cleaning: { ${Object.entries(e.cleaning).filter(([, v]) => v).map(([k, v]) => `${k}: ${levelsLit(v)}`).join(', ')} }`);
   if (e.memHigh) parts.push(`memHigh: ${e.memHigh}`);
+  if (e.conflict) parts.push('conflict: true');
   parts.push(`source: ${q(e.source)}`);
   return parts.join(', ');
 }
 
-function emitTable({ header, exportName, entries }) {
+/** The table as TS: identical bodies (aliases, families) share one constant. */
+function tableLines(entries) {
   const bodies = [];
   const bodyIndex = new Map();
   const lines = [];
@@ -299,17 +193,16 @@ function emitTable({ header, exportName, entries }) {
     if (!bodyIndex.has(lit)) { bodyIndex.set(lit, bodies.length); bodies.push(lit); }
     lines.push(`  ${q(n)}: B${bodyIndex.get(lit)},`);
   }
-  const out = [header, `import type { EpsonModelEntry } from './epsonModels';`, ''];
+  const out = [];
   bodies.forEach((b, i) => out.push(`const B${i}: EpsonModelEntry = { ${b} };`));
-  out.push('', `export const ${exportName}: Record<string, EpsonModelEntry> = {`, ...lines, '};', '');
-  return out.join('\n');
+  out.push('');
+  return { consts: out, lines };
 }
 
 /* ---------------- main --------------------------------------------------- */
 
 const table = parsePrinterConfig(readFileSync(epcPath, 'utf8'));
 const base = buildBase(table);
-const ewr = buildEwr(JSON.parse(readFileSync(ewrPath, 'utf8')), base.out);
 
 const baseHeader = `/**
  * Epson EEPROM model database — base table. GENERATED by
@@ -321,35 +214,53 @@ const baseHeader = `/**
  * {**target, **self}. Identical bodies are shared through the B* constants.
  * Field reference: epsonModels.ts.
  */`;
+{
+  const { consts, lines } = tableLines(base.out);
+  writeFileSync(join(root, 'src/lib/epsonModelsData.ts'), [
+    baseHeader, `import type { EpsonModelEntry } from './epsonModels';`, '',
+    ...consts,
+    `export const EPSON_MODELS_BASE: Record<string, EpsonModelEntry> = {`, ...lines, '};', '',
+  ].join('\n'));
+}
+
+// The EWR half goes through the app's own converter (src/lib/epsonEwr.ts):
+// the bundled snapshot and a copy downloaded at run time are built the same way.
+const { convertEwrDatabase, ewrNameKey, EWR_SCHEMA_VERSION } = await import('../src/lib/epsonEwr.ts');
+const ewrBytes = readFileSync(ewrPath);
+const ewr = JSON.parse(ewrBytes.toString('utf8'));
+const taken = new Set(Object.keys(base.out).map(ewrNameKey));
+const converted = convertEwrDatabase(ewr, { taken });
+const today = new Date().toISOString().slice(0, 10);
+const sha256 = createHash('sha256').update(ewrBytes).digest('hex');
 
 const ewrHeader = `/**
  * Epson EEPROM model database — extended table. GENERATED by
  * scripts/gen-epson-models.mjs from database.json of EWR
  * (RxNaison/Epson-Waste-Reset, Apache-2.0,
  * https://github.com/RxNaison/Epson-Waste-Reset): every model the base table
- * lacks that has a 2-byte read key, a write key and reset addresses. Loaded on
- * demand (ensureEpsonModelDatabase) — never imported at startup.
- *
- * readKey = the little-endian bytes of EWR's rkey; writeKey = wkey1 (plain —
- * the +1 Caesar shift is applied on the wire); rawReset = every pad group's
- * addresses/reset pairs; resetCommit = the "close" AND masks; a counter with
- * no "max" keeps only its addresses (scale unknown, no percentage); divider is
- * EWR's max / 100 (the value per percent, as in epson_print_conf).
- * Field reference: epsonModels.ts.
+ * lacks that has a read key. Loaded on demand (ensureEpsonModelDatabase) —
+ * never imported at startup — and replaceable by a newer download that goes
+ * through the same converter (epsonEwr.ts). Field reference: epsonModels.ts.
  */`;
+{
+  const { consts, lines } = tableLines(converted.entries);
+  const info = converted.stats;
+  writeFileSync(join(root, 'src/lib/epsonModelsEwr.ts'), [
+    ewrHeader, `import type { EpsonDatabaseInfo, EpsonModelEntry } from './epsonModels';`, '',
+    ...consts,
+    `export const EPSON_MODELS_EWR: Record<string, EpsonModelEntry> = {`, ...lines, '};', '',
+    '/** SHA-256 of the database.json this snapshot was built from — a download with the same hash is the same table. */',
+    `export const EWR_BUNDLED_SHA256 = '${sha256}';`, '',
+    '/** Where the snapshot comes from, shown in the tool next to the model list. */',
+    `export const EWR_BUNDLED_INFO: EpsonDatabaseInfo = { origin: 'bundled', date: '${today}', schemaVersion: ${ewr.schema_version ?? 'null'}, models: ${info.models}, names: ${info.names}, sha256: null };`, '',
+  ].join('\n'));
+}
 
-writeFileSync(join(root, 'src/lib/epsonModelsData.ts'), emitTable({ header: baseHeader, exportName: 'EPSON_MODELS_BASE', entries: base.out }));
-writeFileSync(join(root, 'src/lib/epsonModelsEwr.ts'), emitTable({ header: ewrHeader, exportName: 'EPSON_MODELS_EWR', entries: ewr.out }));
-
-const ewrNames = Object.keys(ewr.out);
-const noScale = ewrNames.filter(n => ewr.out[n].mainWaste.divider === undefined);
+const st = converted.stats;
 console.log(`base: ${Object.keys(base.out).length} names from ${Object.keys(table).length} upstream models; incomplete (left to EWR): ${base.incomplete.join(', ') || 'none'}; unmapped upstream fields: ${base.skipped.join(', ') || 'none'}`);
-console.log(`ewr: +${ewrNames.length} names (${new Set(Object.values(ewr.out)).size} distinct bodies); no scale for ${noScale.length}`);
-console.log(`ewr dropped: one-byte address models ${ewr.dropped.oneByte.length}, no key ${ewr.dropped.noKey.length}, no reset addresses ${ewr.dropped.noPads.length}, name already in base ${ewr.dropped.collision.length}`);
-console.log('base names:', Object.keys(base.out).sort().join(', '));
-console.log('has L3250:', 'L3250' in base.out, '| L18050:', 'L18050' in ewr.out, '| ET-8550:', 'ET-8550' in ewr.out, '| L8188:', 'L8188' in ewr.out);
-console.log('L18050 entry:', JSON.stringify(ewr.out['L18050']));
+console.log(`ewr: +${st.names} names (${st.bodies} distinct bodies of ${st.models} models; read-only ${st.readOnly}, one-byte address ${st.oneByteAddress}, without scale ${st.withoutScale}, no key ${st.noKey}, malformed ${st.malformed.length}, conflicts ${st.conflicts.length}); schema ${ewr.schema_version ?? 1}, converter knows ${EWR_SCHEMA_VERSION}`);
+console.log('has L3250:', 'L3250' in base.out, '| L18050:', 'L18050' in converted.entries, '| ET-8550:', 'ET-8550' in converted.entries, '| L8188:', 'L8188' in converted.entries);
+console.log('L18050 entry:', JSON.stringify(converted.entries['L18050']));
+console.log('sample read-only:', JSON.stringify(Object.entries(converted.entries).find(([, e]) => !e.writeKey || !Object.keys(e.rawReset).length)));
+console.log('sample one-byte:', JSON.stringify(Object.entries(converted.entries).find(([, e]) => e.addrBytes)).slice(0, 600));
 console.log('L3250 entry:', JSON.stringify(base.out['L3250']));
-console.log('ET-2814 entry:', JSON.stringify(base.out['ET-2814']));
-console.log('sample with parts:', JSON.stringify(Object.values(ewr.out).find(e => e.mainWaste.parts)));
-console.log('sample with stats:', JSON.stringify(Object.values(ewr.out).find(e => e.stats && e.source === 'ewr')).slice(0, 900));

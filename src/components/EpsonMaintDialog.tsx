@@ -15,7 +15,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, RefreshCw, Printer, Send, Trash2, AlertTriangle, FlaskConical, Recycle, Timer, HardDriveDownload, Save, Upload, BarChart3 } from 'lucide-react';
 import { useEditor } from '../store/editor';
 import { isTauri } from '../lib/runtime';
-import { useT } from '../lib/i18n';
+import { tf, useT } from '../lib/i18n';
 import { toast } from '../lib/toast';
 import { useEscapeClose } from '../lib/hooks/useEscapeClose';
 import { useFocusRestore } from '../lib/hooks/useFocusRestore';
@@ -30,8 +30,10 @@ import {
   type CartridgeRecord, type EpsonAction, type EpsonPrinter, type EpsonStatReading,
   type EpsonTransport, type St2Status, type WasteReadResult,
 } from '../lib/epsonMaint';
-import { ensureEpsonModelDatabase, lookupEpsonModel } from '../lib/epsonModels';
+import { ensureEpsonModelDatabase, epsonWasteCounters, isReadOnlyModel, lookupEpsonModel } from '../lib/epsonModels';
 import { useEpsonModelNames } from '../lib/hooks/useEpsonModelNames';
+import { EpsonModelDatabaseStatus } from './EpsonModelDatabaseStatus';
+import { EpsonCleanTools } from './EpsonCleanTools';
 import { download } from '../lib/io';
 
 interface LogEntry {
@@ -283,6 +285,7 @@ export default function EpsonMaintDialog() {
 
   const runWasteRead = async () => {
     if (!printer || !modelEntry) { toast.warn(t('Pick a printer and model first.'), { title: t('Epson maintenance') }); return; }
+    if (epsonWasteCounters(modelEntry).length === 0) { toast.warn(t('This model has no waste-counter addresses in the database — it is read-only here.'), { title: t('Epson maintenance') }); return; }
     setBusy(true);
     setWaste(null);
     try {
@@ -321,6 +324,7 @@ export default function EpsonMaintDialog() {
 
   const runFactoryReset = async () => {
     if (!printer || !modelEntry) { toast.warn(t('Pick a printer and model first.'), { title: t('Epson maintenance') }); return; }
+    if (isReadOnlyModel(modelEntry)) { toast.warn(t('This model is read-only here: the database has no reset for it.'), { title: t('Epson maintenance') }); return; }
     const n = Object.keys(modelEntry.rawReset).length;
     const first = window.confirm(
       `${t('Factory reset permanently writes the waste-counter EEPROM for this model. Run it ONLY right after replacing the waste ink pads or maintenance box — it cannot be undone.')}\n\n${model} · ${n} ${t('bytes')}`
@@ -348,7 +352,7 @@ export default function EpsonMaintDialog() {
     try {
       const result = await epsonReadStats(printer, modelEntry, { log: push, transport, host: host.trim() || undefined });
       setStats(result);
-      if (result.every(s => s.value === null)) {
+      if (result.every(s => s.value === null && s.text === undefined)) {
         push('info', t('No EEPROM answers — check the model choice; a wrong read key keeps the printer silent.'));
       }
     } catch (e) {
@@ -394,6 +398,7 @@ export default function EpsonMaintDialog() {
       if (!window.confirm(`${t('Restore writes')} ${n} ${t('EEPROM bytes from the backup. Continue?')} (${backup.savedAt})`)) return;
       setBusy(true);
       const r = await epsonRestoreBackup(printer, modelEntry, backup, { transport, log: push, host: host.trim() || undefined });
+      if (r.skipped.length) push('info', tf('{n} byte(s) left alone — the printer’s own serial, head ID and MAC are never written back.', { n: r.skipped.length }));
       push(r.ok ? 'info' : 'err', `${t('Writes acknowledged')}: ${r.okCount}/${r.total}${r.naCount > 0 ? ` · NA ${r.naCount}` : ''}`);
     } catch (e) {
       push('err', (e as Error).message);
@@ -543,9 +548,16 @@ export default function EpsonMaintDialog() {
             </div>
             {modelEntry && (
               <div className="mt-1 text-[10px] text-muted tabular-nums">
-                {t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]} · {t('main counter')} {modelEntry.mainWaste.oids.join(',')}{modelEntry.mainWaste.divider !== undefined ? ` ÷ ${modelEntry.mainWaste.divider}` : ` · ${t('scale unknown')}`}
+                {t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]}
+                {modelEntry.mainWaste.oids.length > 0
+                  ? ` · ${t('main counter')} ${modelEntry.mainWaste.oids.join(',')}${modelEntry.mainWaste.divider !== undefined ? ` ÷ ${modelEntry.mainWaste.divider}` : ` · ${t('scale unknown')}`}`
+                  : ` · ${t('no counter known')}`}
+                {modelEntry.addrBytes && ` · ${t('1-byte EEPROM addresses')}`}
+                {modelEntry.conflict && ` · ${t('sources disagree on this model’s reset data — back up first')}`}
+                {isReadOnlyModel(modelEntry) && ` · ${t('read-only: the database has no reset for this model')}`}
               </div>
             )}
+            <EpsonModelDatabaseStatus />
             <div className="mt-1.5 flex items-center gap-1.5">
               <input
                 type="text"
@@ -585,7 +597,7 @@ export default function EpsonMaintDialog() {
               </div>
             )}
             <div className="mt-1.5 grid grid-cols-3 gap-1">
-              <button type="button" className="btn justify-start! flex items-center gap-1.5 text-left" disabled={busy || !printer || !modelEntry} onClick={() => { void runWasteRead(); }}>
+              <button type="button" className="btn justify-start! flex items-center gap-1.5 text-left" disabled={busy || !printer || !modelEntry || epsonWasteCounters(modelEntry).length === 0} onClick={() => { void runWasteRead(); }}>
                 <HardDriveDownload size={12} aria-hidden="true" className="text-success" />
                 <span className="truncate">{t('Read counters')}</span>
               </button>
@@ -593,7 +605,7 @@ export default function EpsonMaintDialog() {
                 <Timer size={12} aria-hidden="true" className="text-warning" />
                 <span className="truncate">{t('Temporary reset')}</span>
               </button>
-              <button type="button" className="btn justify-start! flex items-center gap-1.5 text-left border-danger/40! hover:border-danger!" disabled={busy || !printer || !modelEntry} onClick={() => { void runFactoryReset(); }} title={t('Rewrites the EEPROM counters to factory state')}>
+              <button type="button" className="btn justify-start! flex items-center gap-1.5 text-left border-danger/40! hover:border-danger!" disabled={busy || !printer || !modelEntry || isReadOnlyModel(modelEntry)} onClick={() => { void runFactoryReset(); }} title={t('Rewrites the EEPROM counters to factory state')}>
                 <Recycle size={12} aria-hidden="true" className="text-danger" />
                 <span className="truncate">{t('Factory reset')}</span>
               </button>
@@ -603,7 +615,7 @@ export default function EpsonMaintDialog() {
                 <Save size={12} aria-hidden="true" className="text-[#5b9cff]" />
                 <span className="truncate">{t('Back up EEPROM')}</span>
               </button>
-              <button type="button" className="btn justify-start! flex items-center gap-1.5 text-left" disabled={busy || !printer || !modelEntry} onClick={() => restoreInputRef.current?.click()} title={t('Writes a previously saved backup back to the EEPROM')}>
+              <button type="button" className="btn justify-start! flex items-center gap-1.5 text-left" disabled={busy || !printer || !modelEntry || isReadOnlyModel(modelEntry)} onClick={() => restoreInputRef.current?.click()} title={t('Writes a previously saved backup back to the EEPROM')}>
                 <Upload size={12} aria-hidden="true" className="text-[#5b9cff]" />
                 <span className="truncate">{t('Restore backup')}</span>
               </button>
@@ -612,6 +624,9 @@ export default function EpsonMaintDialog() {
                 <span className="truncate">{t('Read statistics')}</span>
               </button>
             </div>
+            {modelEntry && (
+              <EpsonCleanTools printer={printer} model={modelEntry} transport={transport} host={host.trim() || undefined} log={push} disabled={busy} onBusy={setBusy} />
+            )}
             <input
               ref={restoreInputRef}
               type="file"
@@ -651,8 +666,8 @@ export default function EpsonMaintDialog() {
                 <div className="field-label mb-1!">{t('Statistics')}</div>
                 {stats.map((s, i) => (
                   <div key={i} className="flex items-center justify-between gap-2">
-                    <span className="truncate text-muted">{s.name}</span>
-                    <span className="shrink-0 tabular-nums">{s.value === null ? '—' : s.value.toLocaleString()}</span>
+                    <span className="truncate text-muted">{t(s.name)}{s.detail ? ` · ${s.detail}` : ""}</span>
+                    <span className="shrink-0 font-mono tabular-nums">{s.text ?? (s.value === null ? '—' : s.value.toLocaleString())}</span>
                   </div>
                 ))}
               </div>

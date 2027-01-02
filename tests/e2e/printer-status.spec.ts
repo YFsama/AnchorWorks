@@ -418,8 +418,8 @@ test('⑧ the virtual laser: toner and trays instead of ink, a Konica Minolta tr
   await expect(status).toContainText('No ink table');
   const supplies = status.locator('[data-printer-pane="supplies"]');
   await expect(supplies.locator('[data-supply]')).toHaveCount(6);
-  await expect(supplies.locator('[data-supply="Toner Cartridge Cyan TN-322C"]')).toHaveAttribute('data-supply-level', '23');
-  await expect(supplies.locator('[data-supply="Waste Toner Box T-12"]')).toHaveAttribute('data-supply-kind', 'receptacle');
+  await expect(supplies.locator('[data-supply="Toner Cartridge Cyan TN-328C"]')).toHaveAttribute('data-supply-level', '23');
+  await expect(supplies.locator('[data-supply="Waste Toner Box WX-107"]')).toHaveAttribute('data-supply-kind', 'receptacle');
   await expect(supplies).toContainText('Toner');
   const trays = status.locator('[data-printer-pane="trays"]');
   await expect(trays.locator('[data-tray]')).toHaveCount(3);
@@ -450,6 +450,23 @@ test('⑧ the virtual laser: toner and trays instead of ink, a Konica Minolta tr
   await expect(errorsPane.locator('[data-issue-id="printer-mib.inputTrayEmpty"]')).toBeVisible();
   await pickScenario(dialog, 'Toner low');
   await expect(errorsPane.locator('[data-issue-id="printer-mib.lowToner"]')).toBeVisible();
+
+  // The panel's words for a consumable become the specific card with the
+  // bizhub's own step on it; the Tools tab carries the bizhub guide (and no
+  // web page button for a demo address).
+  await pickScenario(dialog, 'Waste toner box full');
+  const wasteCard = errorsPane.locator('[data-issue-id="printer-mib.waste-full"]');
+  await expect(wasteCard).toBeVisible();
+  await expect(wasteCard).toContainText('Waste Toner Box WX-107 100%'); // the supplies reading's detail; the alert wording does not repeat it
+  await expect(wasteCard).toContainText('WX-107');
+  await dialog.locator('#printer-status-tab-tools').click();
+  const guide = pane(dialog, 'tools').locator('[data-km-guide]');
+  await expect(guide).toBeVisible();
+  await expect(guide.locator('[data-km-guide-section]')).toHaveCount(6);
+  await expect(guide).toContainText('Not verified by this app on a real C360i');
+  await guide.locator('[data-km-guide-section="service-mode"] > button').click();
+  await expect(guide).toContainText('Stop → 0 → 0 → Stop → 0 → 1');
+  await expect(dialog.locator('[data-printer-webpage]')).toHaveCount(0);
 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();

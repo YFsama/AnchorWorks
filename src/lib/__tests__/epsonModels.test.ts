@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  EPSON_MODELS, counterPercent, counterValue, ensureEpsonModelDatabase, epsonModelNames, epsonWasteCounters, lookupEpsonModel,
+  EPSON_MODELS, counterPercent, counterValue, ensureEpsonModelDatabase, epsonModelNames, epsonWasteCounters, isReadOnlyModel, lookupEpsonModel,
 } from '../epsonModels';
 import { epsonBackupAddresses, epsonReadWaste, epsonResetWastePermanent, guessEpsonModel } from '../epsonMaint';
 import { VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_MODEL, getVirtualPrinter } from '../printerSimulator';
@@ -54,9 +54,17 @@ describe('model database', () => {
       const e = lookupEpsonModel(n)!;
       expect(e.readKey).toHaveLength(2);
       for (const k of e.readKey) expect(Number.isInteger(k) && k >= 0 && k <= 255, n).toBe(true);
-      expect(e.writeKey, n).toHaveLength(8);
-      expect(e.mainWaste.oids.length, n).toBeGreaterThan(0);
-      expect(Object.keys(e.rawReset).length, n).toBeGreaterThan(0);
+      // Read-only models: no reset addresses means no counter either; a
+      // model without a write key may still know its pads (readable, not resettable).
+      if (e.writeKey) expect(e.writeKey, n).toHaveLength(8);
+      else expect(e.writeKey, n).toBe('');
+      if (Object.keys(e.rawReset).length === 0) expect(e.mainWaste.oids.length, n).toBe(0);
+      else expect(e.mainWaste.oids.length, n).toBeGreaterThan(0);
+      if (e.source === 'epson_print_conf') {
+        expect(e.writeKey, n).toHaveLength(8);
+        expect(Object.keys(e.rawReset).length, n).toBeGreaterThan(0);
+      }
+      if (isReadOnlyModel(e)) expect(epsonModelNames().length, n).toBeGreaterThan(0);
       for (const [a, v] of Object.entries(e.rawReset)) {
         expect(Number(a), n).toBeGreaterThanOrEqual(0);
         expect(v, n).toBeGreaterThanOrEqual(0);

@@ -85,10 +85,20 @@ function noSuchNameAt(msg: string): number | null {
  *  - an agent that names no varbind gets the batch split in halves.
  * The round-trip cap is a safety net for a device that lacks most of a table.
  */
+/** OIDs per request: a bizhub lists 17 supplies, and 24 rows × 7 columns in one
+ *  PDU is a datagram an embedded agent drops without a word. */
+export const MAX_PDU_OIDS = 48;
+
+function chunk<T>(list: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  return out;
+}
+
 export async function snmpGetAll(host: string, oids: string[], opts: NetworkOptions = {}): Promise<SnmpTable> {
   const table: SnmpTableImpl = new SnmpTableImpl();
   type Batch = { oids: string[]; column: string | null; rejections: number; lastAt: number };
-  const queue: Batch[] = oids.length ? [{ oids, column: null, rejections: 0, lastAt: -1 }] : [];
+  const queue: Batch[] = chunk(oids, MAX_PDU_OIDS).map(list => ({ oids: list, column: null, rejections: 0, lastAt: -1 }));
   let roundTrips = 0;
   const giveUp = (batch: Batch) => { for (const o of batch.oids) table.missing.add(o); };
   while (queue.length) {
@@ -212,8 +222,12 @@ export const MIB = {
   hrDeviceStatus: oid(1, 3, 6, 1, 2, 1, 25, 3, 2, 1, 5, 1),
   hrPrinterStatus: oid(1, 3, 6, 1, 2, 1, 25, 3, 5, 1, 1, 1),
   hrPrinterDetectedErrorState: oid(1, 3, 6, 1, 2, 1, 25, 3, 5, 1, 2, 1),
-  prtGeneralSerialNumber: oid(1, 3, 6, 1, 2, 1, 43, 5, 1, 1, 2, 1),
-  prtInputDefaultIndex: oid(1, 3, 6, 1, 2, 1, 43, 5, 1, 1, 8, 1),
+  /** RFC 3805 columns: the serial is 17 (`prtGeneralSerialNumberLegacy` is the
+   *  RFC 1759 column 4) and the default input is 6 — not 2 and 8, which are
+   *  the localisation and the default marker. */
+  prtGeneralSerialNumber: oid(1, 3, 6, 1, 2, 1, 43, 5, 1, 1, 17, 1),
+  prtGeneralSerialNumberLegacy: oid(1, 3, 6, 1, 2, 1, 43, 5, 1, 1, 4, 1),
+  prtInputDefaultIndex: oid(1, 3, 6, 1, 2, 1, 43, 5, 1, 1, 6, 1),
   prtInput: oid(1, 3, 6, 1, 2, 1, 43, 8, 2, 1),
   prtMarkerSupplies: oid(1, 3, 6, 1, 2, 1, 43, 11, 1, 1),
   prtMarkerLifeCount: oid(1, 3, 6, 1, 2, 1, 43, 10, 2, 1, 4, 1, 1),
@@ -416,6 +430,24 @@ export function supplyColor(description: string, type: SupplyType): SupplyColor 
   return 'other';
 }
 
+/** A supply's class when the printer says only "other" (or names a part the
+ *  type column mislabels): what the description calls it. The order matters
+ *  — a bizhub's "Waste Toner Box" is waste before it is toner. */
+export function inferSupplyType(description: string, type: SupplyType): SupplyType {
+  const d = description.toLowerCase();
+  const waste = /waste/.test(d);
+  if (waste) return /ink/.test(d) && !/toner/.test(d) ? 'wasteInk' : 'wasteToner';
+  if (type !== 'other') return type;
+  if (/drum|opc|photoconductor|imaging unit|image unit/.test(d)) return 'opc';
+  if (/develop/.test(d)) return 'developer';
+  if (/fus/.test(d)) return 'fuser';
+  if (/transfer/.test(d)) return 'transferUnit';
+  if (/clean/.test(d)) return 'cleanerUnit';
+  if (/ink/.test(d)) return 'ink';
+  if (/toner/.test(d)) return 'toner';
+  return type;
+}
+
 export const SUPPLY_COLORS: Record<SupplyColor, string> = {
   K: '#1f1f1f', C: '#19b5e6', M: '#e6328f', Y: '#f5d000', other: '#8a8a8a',
 };
@@ -516,7 +548,11 @@ export function findTroubleCode(text: string | null | undefined): string | null 
  * SNMP read
  */
 
-const MAX_ROWS = 12;
+/** Rows read per table: a bizhub lists 17 supplies — four toners, drums and developers per colour, fusing unit, transfer belt, filter. */
+const MAX_SUPPLY_ROWS = 24;
+const MAX_TRAY_ROWS = 12;
+const MAX_ALERT_ROWS = 8;
+const MAX_DISPLAY_ROWS = 4;
 
 function emptyStatus(source: PrinterMibStatus['source']): PrinterMibStatus {
   return {
@@ -535,12 +571,12 @@ export async function readPrinterMib(host: string, opts: NetworkOptions = {}): P
   const t0 = Date.now();
   const head = await snmpGetAll(host, [
     MIB.sysDescr, MIB.sysObjectID, MIB.sysName, MIB.hrDeviceDescr, MIB.hrDeviceStatus, MIB.hrPrinterStatus, MIB.hrPrinterDetectedErrorState,
-    MIB.prtGeneralSerialNumber, MIB.prtInputDefaultIndex, MIB.prtMarkerLifeCount,
+    MIB.prtGeneralSerialNumber, MIB.prtGeneralSerialNumberLegacy, MIB.prtInputDefaultIndex, MIB.prtMarkerLifeCount,
     oid(MIB.prtMarkerSupplies, SUPPLY_COLS.rfc3805.probe, 1, 1), oid(MIB.prtMarkerSupplies, SUPPLY_COLS.rfc3805.type, 1, 1),
     oid(MIB.prtInput, INPUT_COLS.rfc3805.probe, 1, 1),
   ], opts);
   // An agent that has none of the identity / state objects is no printer MIB.
-  if (head.missing.size >= 10) return null;
+  if (head.missing.size >= 11) return null;
   const out = emptyStatus('snmp');
   // Column 5 tells the supply layouts apart for certain: a number is the
   // 3805 type column, a string the 1759 description column (toner, type 3,
@@ -555,10 +591,10 @@ export async function readPrinterMib(host: string, opts: NetworkOptions = {}): P
   const ic = INPUT_COLS[inputLayout];
   const rows = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
   // The probe column (3805: the class, consumed or receptacle) is read for every row, not just the one the layout was detected on.
-  const supplyOids = rows(MAX_ROWS).flatMap(r => [...new Set([sc.type, sc.description, sc.unit, sc.max, sc.level, sc.colorant, sc.probe])].map(c => oid(MIB.prtMarkerSupplies, c, 1, r)));
-  const inputOids = rows(MAX_ROWS).flatMap(r => [ic.type, ic.dimUnit, ic.feedChosen, ic.xfeedChosen, ic.capacityUnit, ic.max, ic.level, ic.status, ic.mediaName, ic.name, ic.description].map(c => oid(MIB.prtInput, c, 1, r)));
-  const alertOids = rows(8).flatMap(r => [ALERT_COLS.severity, ALERT_COLS.group, ALERT_COLS.groupIndex, ALERT_COLS.code, ALERT_COLS.description].map(c => oid(MIB.prtAlert, c, 1, r)));
-  const displayOids = rows(4).map(r => oid(MIB.prtConsoleDisplayBufferText, 1, r));
+  const supplyOids = rows(MAX_SUPPLY_ROWS).flatMap(r => [...new Set([sc.type, sc.description, sc.unit, sc.max, sc.level, sc.colorant, sc.probe])].map(c => oid(MIB.prtMarkerSupplies, c, 1, r)));
+  const inputOids = rows(MAX_TRAY_ROWS).flatMap(r => [ic.type, ic.dimUnit, ic.feedChosen, ic.xfeedChosen, ic.capacityUnit, ic.max, ic.level, ic.status, ic.mediaName, ic.name, ic.description].map(c => oid(MIB.prtInput, c, 1, r)));
+  const alertOids = rows(MAX_ALERT_ROWS).flatMap(r => [ALERT_COLS.severity, ALERT_COLS.group, ALERT_COLS.groupIndex, ALERT_COLS.code, ALERT_COLS.description].map(c => oid(MIB.prtAlert, c, 1, r)));
+  const displayOids = rows(MAX_DISPLAY_ROWS).map(r => oid(MIB.prtConsoleDisplayBufferText, 1, r));
   // The two table batches go out together; the small ones follow.
   const supplyColumns = [...new Set([sc.type, sc.description, sc.unit, sc.max, sc.level, sc.colorant, sc.probe])].map(c => oid(MIB.prtMarkerSupplies, c, 1));
   const inputColumns = [ic.type, ic.dimUnit, ic.feedChosen, ic.xfeedChosen, ic.capacityUnit, ic.max, ic.level, ic.status, ic.mediaName, ic.name, ic.description].map(c => oid(MIB.prtInput, c, 1));
@@ -576,7 +612,7 @@ export async function readPrinterMib(host: string, opts: NetworkOptions = {}): P
   out.description = table.text(MIB.hrDeviceDescr) ?? table.text(MIB.sysDescr);
   const sysDescr = table.text(MIB.sysDescr) ?? '';
   out.serial = (() => {
-    const s = table.text(MIB.prtGeneralSerialNumber);
+    const s = table.text(MIB.prtGeneralSerialNumber) ?? table.text(MIB.prtGeneralSerialNumberLegacy);
     if (s && /[A-Za-z]/.test(s)) return s;
     return parseDeviceId(sysDescr).serial;
   })();
@@ -590,17 +626,17 @@ export async function readPrinterMib(host: string, opts: NetworkOptions = {}): P
   if (out.state === 'unknown' && (out.errorBits.includes('offline'))) out.state = 'offline';
   out.pages = table.num(MIB.prtMarkerLifeCount);
 
-  for (const r of rows(MAX_ROWS)) {
+  for (const r of rows(MAX_SUPPLY_ROWS)) {
     const at = (c: number) => oid(MIB.prtMarkerSupplies, c, 1, r);
     const name = table.text(at(sc.description));
     const level = table.num(at(sc.level));
     if (!name && level === null) continue;
-    const type = SUPPLY_TYPES[table.num(at(sc.type)) ?? -1] ?? 'other';
+    const type = inferSupplyType(name ?? '', SUPPLY_TYPES[table.num(at(sc.type)) ?? -1] ?? 'other');
     const max = table.num(at(sc.max));
     const unit = table.num(at(sc.unit));
     // 3805: the probe column is the class (3 = receptacle that fills, 4 = its full flag); 1759: the type is.
     const probe = table.num(at(sc.probe));
-    const receptacle = supplyLayout === 'rfc3805' ? probe === 3 || probe === 4 : type === 'wasteToner' || type === 'wasteInk';
+    const receptacle = supplyLayout === 'rfc3805' ? probe === 3 || probe === 4 || type === 'wasteToner' || type === 'wasteInk' : type === 'wasteToner' || type === 'wasteInk';
     out.supplies.push({
       index: r, name: name || SUPPLY_TYPE_LABEL[type], type, color: supplyColor(name ?? '', type),
       percent: percentOf(level, max, unit), level, max, receptacle,
@@ -608,7 +644,7 @@ export async function readPrinterMib(host: string, opts: NetworkOptions = {}): P
   }
 
   const defaultTray = table.num(MIB.prtInputDefaultIndex);
-  for (const r of rows(MAX_ROWS)) {
+  for (const r of rows(MAX_TRAY_ROWS)) {
     const at = (c: number) => oid(MIB.prtInput, c, 1, r);
     const name = table.text(at(ic.name)) ?? table.text(at(ic.description));
     const statusRaw = table.num(at(ic.status));
@@ -632,9 +668,9 @@ export async function readPrinterMib(host: string, opts: NetworkOptions = {}): P
   }
   out.defaultTray = defaultTray !== null && out.trays.some(tr => tr.index === defaultTray) ? defaultTray : null;
 
-  out.display = rows(4).map(r => table.text(oid(MIB.prtConsoleDisplayBufferText, 1, r)) ?? '').map(s => s.trim()).filter(Boolean).join(' · ') || null;
+  out.display = rows(MAX_DISPLAY_ROWS).map(r => table.text(oid(MIB.prtConsoleDisplayBufferText, 1, r)) ?? '').map(s => s.trim()).filter(Boolean).join(' · ') || null;
 
-  for (const r of rows(8)) {
+  for (const r of rows(MAX_ALERT_ROWS)) {
     const at = (c: number) => oid(MIB.prtAlert, c, 1, r);
     const severity = table.num(at(ALERT_COLS.severity));
     const description = table.text(at(ALERT_COLS.description)) ?? '';
@@ -854,10 +890,24 @@ export async function readPrinterIpp(host: string, opts: NetworkOptions = {}): P
   return out;
 }
 
+/** TCP ports an IPP read tries, in order: 631 (AirPrint class), then 80 — the
+ *  embedded web server an MFP such as a bizhub serves IPP from. */
+export const IPP_PORTS = [631, 80] as const;
+
+/** The printer's own web page (a bizhub's Web Connection, an HP's EWS…) for a
+ *  bare address or host name; null for anything that is not one, so a stray
+ *  scheme or path from a queue name never ends up in a URL. */
+export function printerWebUrl(host: string | null | undefined): string | null {
+  const h = (host ?? '').trim();
+  if (!h || !/^\[[0-9a-f:]+\](?::\d{1,5})?$|^[a-z0-9.-]+(?::\d{1,5})?$/i.test(h)) return null;
+  return `http://${h}/`;
+}
+
 /**
  * The vendor-neutral network tier: SNMP first (richest), IPP when SNMP
- * stays silent or answers nothing. Returns which path answered.
+ * stays silent or answers nothing (631, then 80). Returns which path answered.
  */
+
 export async function readNetworkStatus(host: string, opts: NetworkOptions = {}): Promise<{ status: PrinterMibStatus; error: string | null } | null> {
   let snmpError: string | null = null;
   try {
@@ -866,13 +916,19 @@ export async function readNetworkStatus(host: string, opts: NetworkOptions = {})
   } catch (e) {
     snmpError = e instanceof Error ? e.message : String(e);
   }
-  try {
-    const ipp = await readPrinterIpp(host, opts);
-    if (ipp) return { status: ipp, error: snmpError };
-  } catch (e) {
-    const ippError = e instanceof Error ? e.message : String(e);
-    if (!snmpError) snmpError = ippError;
-    else snmpError = `${snmpError}; ${ippError}`;
+  // 631 is the AirPrint-class port; an MFP that serves IPP from its embedded
+  // web server (a bizhub: Network → HTTP Server Setting → IPP, ON and
+  // non-SSL by default) answers on 80 with the same paths. A port the caller
+  // pinned is the only one asked.
+  for (const port of opts.port !== undefined ? [opts.port] : IPP_PORTS) {
+    try {
+      const ipp = await readPrinterIpp(host, { ...opts, port });
+      if (ipp) return { status: ipp, error: snmpError };
+    } catch (e) {
+      const ippError = e instanceof Error ? e.message : String(e);
+      opts.log?.('info', `IPP port ${port}: ${ippError}`);
+      snmpError = snmpError ? `${snmpError}; ${ippError}` : ippError;
+    }
   }
   if (snmpError) throw new Error(snmpError);
   return null;

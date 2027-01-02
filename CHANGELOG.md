@@ -6,6 +6,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+
 ### Added — any printer brand over the network (laser MFPs included)
 
 - **The network address of a queue is found on its own** (`printers.rs`:
@@ -146,6 +147,106 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - The factory reset of the simulator exercises the completion byte; the
   test suite cross-checks every entry (keys, reset values, counter shapes).
 
+### Added — reset tools: the EWR integration completed
+
+- **One converter for both sources** (`src/lib/epsonEwr.ts`, pure, shared by
+  the generator and the app): the bundled snapshot and a download are read
+  by the same code, so the database means the same thing wherever it comes
+  from — schema 4 of EWR's `database.json`: `rlen` / `wlen` (the EEPROM
+  address field is one byte on old Stylus models, two elsewhere), `rkey`,
+  `wkey1` / the Caesar-shifted `wkey`, `pad_groups` with their counters (a
+  bare byte is little-endian with weights 1/256/…, an object carries its
+  own mask and weight), `close` (the completion byte), `report`, `serial`,
+  `first_use`, `fatal`, `identity`, `cleaning`, `mem_high`, `conflict`, and
+  the `keyless_models` that stay read-only. The generated table now holds
+  1,693 names (947 bodies of 1,452 models) on top of the base table's 118.
+- **Model database update from EWR at run time**
+  (`src/lib/epsonEwrUpdate.ts`): *Check for updates* under the model picker
+  fetches EWR's current `database.json`, and only installs what passes the
+  checks — schema no newer than this build reads, at least 500 models, a
+  read key somewhere, and a cross-check against the base table (at least 30
+  shared names, read and write keys agreeing on 90 % of them). The slimmed
+  copy is kept in local storage and the newer of it and the bundled
+  snapshot is used; a download that fails says why and changes nothing.
+  The line above reads *Model database: built-in 2027-01-02 · 1,452 Epson
+  models* (or *downloaded*, with its date).
+- **Read-only and one-byte-address models** are handled as what they are:
+  the 162 models EWR lists without a write key read their counters and
+  statistics but have the reset and the restore disabled, with the reason
+  on the model line; the 67 old models with one-byte EEPROM addresses read
+  and reset through one-byte frames (the simulator answers both widths).
+- **More statistics** (`epsonReadStats`, one exchange): the first-use date
+  (Epson's packed date), the last fatal errors with kind and slot, the
+  fatal error log, the head ID, the MAC address and the USB ID.
+- **A restore never writes the printer's identity back**: the serial, the
+  head ID, the network and USB IDs (and addresses the model cannot encode)
+  are left alone and reported — *N byte(s) left alone — the printer's own
+  serial, head ID and MAC are never written back*.
+- **Factory cleaning at the model's levels and the ink charge**
+  (`epsonFactoryClean`): the keyed factory command `0x84` with the one-byte
+  payload the database lists for the level (a head cleaning at gentle /
+  normal / medium / strong, per group; power cleaning is the ink charge),
+  then the printer is watched on its status until it is idle again —
+  *done*, *never started*, *error*, *silent* or *timed out*, each in the
+  operator's words. The buttons exist only for a model that lists a
+  payload; the charge goes through a danger confirmation.
+- Tests: 16 in `epsonEwr.test.ts` (conversion, validation, the cross-check,
+  the download flow, the frames, one-byte reads, the identity-safe restore,
+  the statistics rows, the cleaning phases) next to the regenerated tables.
+
+### Added — the Konica Minolta side: how a bizhub is read and serviced
+
+- **What the Konica Minolta tools do, and what of it this app uses.** KM
+  hands out no private MIB ([oid-base.com](https://oid-base.com/get/1.3.6.1.4.1.18334)
+  says so), and OpenAPI sits behind the bEST developer programme and an
+  SSL port — so the fleet tools and every community monitor (Zabbix,
+  ManageEngine, Checkmk) read the *standard* Printer-MIB, which a bizhub
+  fills with 17 supply rows. IPP is served by the embedded web server
+  (Network → HTTP Server Setting → IPP: on and unencrypted by default) on
+  port 80, not 631. Web Connection is the counter / consumables page; the
+  parts life counters live in the service mode (Home → Utility → Counter →
+  Display Keypad → Stop 0 0 Stop 0 1, the CE password when enhanced
+  security is on); banner printing is switched on in Utility. All of that
+  is now in the status tool:
+- **Supplies past the twelfth row** (`printerMib.ts`): 24 rows are read, in
+  requests of at most 48 OIDs (a bizhub drops a larger datagram without a
+  word), and a supply whose type column says *other* is typed by its name —
+  waste before toner, drum / imaging unit, developer, fusing unit, transfer
+  belt / roller, ozone filter — so a bizhub's drums, developers and fuser
+  show as what they are and its waste box fills instead of running low.
+- **IPP on port 80** after 631 (`IPP_PORTS`), the paths the same; a port
+  the caller pinned stays the only one asked.
+- **The panel's own words become specific issues**
+  (`classifyMibAlertText`): *Waste Toner Box is full*, *Drum Unit … near
+  the end of its life*, *Fusing Unit life over*, *Toner is running out*,
+  *Toner Cartridge … is empty*, *… is not set*, the banner wait, *A
+  misfeed occurred*, *Close the front cover*, *Add paper*, a tray not
+  attached, *Call the service representative* — each lands on its card
+  with the text as the detail; the panel line is read the same way when
+  the alert table is empty; one card per entry (a second colour joins the
+  detail); the generic alert cards remain for wording this does not know.
+  Two entries were added for it: *Drum or fuser at the end of its life*
+  and *Waiting for banner paper*.
+- **bizhub steps on the shared cards** (`KM_VENDOR_FIXES`, only on a
+  Konica Minolta reading): [Start Guidance] animates every exchange, the
+  C250i / C300i / C360i take WX-107 and TN-328K / C / M / Y, a colour that
+  is out lets [Continue] print in black, each cartridge is tracked by its
+  chip, the life counters sit in Counter → Life, banner mode is switched
+  on once in Utility.
+- **The bizhub guide** on the Tools tab (`src/lib/printerKm.ts`,
+  `KmGuide.tsx`): service mode, parts life counters, meter counters,
+  consumables, banner printing (210–297 × 457.3–1200 mm, 127–210 g/m², the
+  bypass tray only), and the network settings behind the tool — every
+  section with its source (KM's manual or the repair community) and the
+  note that none of it was verified on a real C360i by this app.
+- **Open the printer's web page**: a button on the address line and in the
+  guide (`printerWebUrl`, built from a bare address or host name only —
+  never from a WSD or SMB port name).
+- **Four laser scenarios**: waste toner box full, drum near its end, colour
+  toner out, waiting for banner paper — the i-series panel wording, read
+  into the cards above. The demo C360i now names its own parts (TN-328,
+  WX-107) instead of the previous generation's (TN-322, T-12).
+
 ### Changed
 
 - **The virtual demo queues step aside when a real printer is installed**
@@ -176,6 +277,15 @@ project adheres to [Semantic Versioning](https://semver.org/).
 - The supplies class column was read for row 1 only, so every waste
   receptacle after the first supply read as a consumable.
 - `pollNetworkTier` no longer rejects on a silent printer.
+- Two OIDs of the Printer-MIB read were off against RFC 3805: the serial
+  was asked at column 2 of `prtGeneralTable` (the current localisation)
+  instead of 17 (column 4 for RFC 1759 agents is asked too), and the
+  default tray at column 8 (the default marker) instead of 6. A bizhub's
+  serial and default tray now come from where they are.
+- A bizhub's IPP was never reached: its embedded web server serves it on
+  port 80, not 631.
+- The supplies of a bizhub past the twelfth row were never asked for, and
+  a supply typed *other* (its drums, fuser, belt) read as toner.
 
 ## [0.23.0] — 2027-01-02
 

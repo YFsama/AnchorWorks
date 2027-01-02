@@ -19,6 +19,8 @@ const net = vi.hoisted(() => ({
   ippFails: true,
   snmpCalls: [] as string[][],
   ippCalls: 0,
+  ippPorts: [] as number[],
+  ippClosed: [] as number[],
 }));
 
 vi.mock('../runtime', async (importOriginal) => {
@@ -46,7 +48,8 @@ vi.mock('../runtime', async (importOriginal) => {
       }
       if (cmd === 'ipp_get_printer_attributes') {
         net.ippCalls += 1;
-        if (net.ippFails) throw new Error('IPP: no answer on 631 (connection refused)');
+        net.ippPorts.push(args.port as number);
+        if (net.ippFails || net.ippClosed.includes(args.port as number)) throw new Error(`IPP: no answer on ${args.port} (connection refused)`);
         return net.ipp as T;
       }
       throw new Error(`unexpected command ${cmd}`);
@@ -55,8 +58,8 @@ vi.mock('../runtime', async (importOriginal) => {
 });
 
 import {
-  IPP_ATTRIBUTES, MIB, detectInputLayout, decodeBits, detectSupplyLayout, findTroubleCode, isMissingVb, mediaNameToMm, parseDeviceId, parseIppOctetCollection,
-  parseIppResponse, percentOf, prettyMediaName, prettyTrayName, readNetworkStatus, readPrinterMib, snmpGetAll, subUnitStatus, supplyColor, trayLabel, vendorFromSysObjectID,
+  IPP_ATTRIBUTES, IPP_PORTS, MAX_PDU_OIDS, MIB, detectInputLayout, decodeBits, detectSupplyLayout, findTroubleCode, isMissingVb, mediaNameToMm, parseDeviceId, parseIppOctetCollection,
+  inferSupplyType, parseIppResponse, percentOf, prettyMediaName, prettyTrayName, printerWebUrl, readNetworkStatus, readPrinterMib, snmpGetAll, subUnitStatus, supplyColor, trayLabel, vendorFromSysObjectID,
   oid, type IppResponse, type SnmpVarbind,
 } from '../printerMib';
 import { tf } from '../i18n';
@@ -108,6 +111,8 @@ beforeEach(() => {
   net.ippFails = true;
   net.snmpCalls = [];
   net.ippCalls = 0;
+  net.ippPorts = [];
+  net.ippClosed = [];
 });
 
 /* ---------------- pure helpers ---------------- */
@@ -435,5 +440,121 @@ describe('IPP', () => {
     await expect(readNetworkStatus('192.0.2.1')).resolves.toBeNull();
     net.tauri = false;
     await expect(readNetworkStatus('192.0.2.1')).rejects.toThrow(/Windows desktop app/);
+  });
+});
+
+describe('what a bizhub reads like (Konica Minolta)', () => {
+  /** A bizhub supply table as the community monitors poll it (the Zabbix
+   *  template for the 364 / 368): the type column says "other" and only the
+   *  descriptions tell a drum from a developer from the fuser. */
+  function agentBizhub(): Map<string, SnmpVarbind> {
+    const s = (c: number, r: number) => oid(MIB.prtMarkerSupplies, c, 1, r);
+    const i = (c: number, r: number) => oid(MIB.prtInput, c, 1, r);
+    const names = [
+      'Toner Cartridge Cyan', 'Toner Cartridge Magenta', 'Toner Cartridge Yellow', 'Toner Cartridge Black',
+      'Drum Unit Cyan', 'Developer Cyan', 'Drum Unit Magenta', 'Developer Magenta', 'Drum Unit Yellow', 'Developer Yellow', 'Drum Unit Black', 'Developer Black',
+      'Fusing Unit', 'Image Transfer Belt Unit', 'Transfer Roller Unit', 'Ozone Filter',
+    ];
+    const m = new Map<string, SnmpVarbind>([
+      [MIB.sysDescr, str(MIB.sysDescr, 'KONICA MINOLTA C360iSeriesPCL')],
+      [MIB.sysObjectID, oidvb(MIB.sysObjectID, '1.3.6.1.4.1.18334.1.1.1.2.1.210.2.1')],
+      [MIB.hrDeviceDescr, str(MIB.hrDeviceDescr, 'KONICA MINOLTA C360iSeriesPCL')],
+      [MIB.hrDeviceStatus, num(MIB.hrDeviceStatus, 2)], [MIB.hrPrinterStatus, num(MIB.hrPrinterStatus, 3)],
+      [MIB.prtGeneralSerialNumber, str(MIB.prtGeneralSerialNumber, 'A1B2C3D4E5F6')],
+      [MIB.prtInputDefaultIndex, num(MIB.prtInputDefaultIndex, 2)],
+      [MIB.prtMarkerLifeCount, num(MIB.prtMarkerLifeCount, 184_223)],
+    ]);
+    names.forEach((name, k) => {
+      const r = k + 1;
+      m.set(s(4, r), num(s(4, r), 2));
+      m.set(s(5, r), num(s(5, r), 7));
+      m.set(s(6, r), str(s(6, r), name));
+      m.set(s(7, r), num(s(7, r), 19));
+      m.set(s(8, r), num(s(8, r), 100));
+      m.set(s(9, r), num(s(9, r), k === 12 ? 4 : 40 + k));
+    });
+    for (const r of [1, 2, 3, 4]) {
+      m.set(i(2, r), num(i(2, r), 4));
+      m.set(i(8, r), num(i(8, r), 8));
+      m.set(i(9, r), num(i(9, r), 500));
+      m.set(i(10, r), num(i(10, r), 250));
+      m.set(i(11, r), num(i(11, r), 0));
+      m.set(i(12, r), str(i(12, r), 'A4'));
+      m.set(i(13, r), str(i(13, r), `Tray ${r}`));
+    }
+    return m;
+  }
+
+  it('reads every supply row past the twelfth, typed by their names where the type column says other', async () => {
+    net.oids = agentBizhub();
+    const m = (await readPrinterMib('192.0.2.60'))!;
+    expect(m.supplies).toHaveLength(16);
+    expect(m.supplies.slice(0, 4).map(s => [s.type, s.color])).toEqual([['toner', 'C'], ['toner', 'M'], ['toner', 'Y'], ['toner', 'K']]);
+    expect(m.supplies.slice(4).map(s => s.type)).toEqual(['opc', 'developer', 'opc', 'developer', 'opc', 'developer', 'opc', 'developer', 'fuser', 'transferUnit', 'transferUnit', 'other']);
+    expect(m.supplies[12]).toMatchObject({ name: 'Fusing Unit', percent: 4, receptacle: false });
+    expect(m.trays.map(t => t.name)).toEqual(['Tray 1', 'Tray 2', 'Tray 3', 'Tray 4']);
+    expect(m.vendor).toBe('konica-minolta');
+    expect(m.serial).toBe('A1B2C3D4E5F6');
+    expect(m.defaultTray).toBe(2);
+  });
+
+  it('keeps every request under the datagram an embedded agent takes apart', async () => {
+    net.oids = agentBizhub();
+    await readPrinterMib('192.0.2.60');
+    expect(net.snmpCalls.length).toBeGreaterThan(5);
+    expect(net.snmpCalls.every(c => c.length <= MAX_PDU_OIDS)).toBe(true);
+  });
+
+  it('asks the serial and the default tray at the RFC 3805 columns, with the 1759 one in reserve', async () => {
+    expect(MIB.prtGeneralSerialNumber).toBe('1.3.6.1.2.1.43.5.1.1.17.1');
+    expect(MIB.prtGeneralSerialNumberLegacy).toBe('1.3.6.1.2.1.43.5.1.1.4.1');
+    expect(MIB.prtInputDefaultIndex).toBe('1.3.6.1.2.1.43.5.1.1.6.1');
+    net.oids = agentBizhub();
+    net.oids.delete(MIB.prtGeneralSerialNumber);
+    net.oids.set(MIB.prtGeneralSerialNumberLegacy, str(MIB.prtGeneralSerialNumberLegacy, 'LEGACY01'));
+    expect((await readPrinterMib('192.0.2.60'))!.serial).toBe('LEGACY01');
+  });
+
+  it('reads IPP from the embedded web server on port 80 when 631 is closed, and asks only a pinned port', async () => {
+    net.silent = true;
+    net.ipp = hpIppReply();
+    net.ippFails = false;
+    net.ippClosed = [631];
+    const r = (await readNetworkStatus('192.0.2.60'))!;
+    expect(r.status.source).toBe('ipp');
+    expect(net.ippPorts).toEqual([631, 80]);
+    expect(IPP_PORTS).toEqual([631, 80]);
+    net.ippPorts = [];
+    net.ippFails = true;
+    await expect(readNetworkStatus('192.0.2.60', { port: 9100 })).rejects.toThrow(/IPP: no answer/);
+    expect(net.ippPorts).toEqual([9100]);
+  });
+
+  it('builds the web page address from a bare address only', () => {
+    expect(printerWebUrl('192.168.1.60')).toBe('http://192.168.1.60/');
+    expect(printerWebUrl('bizhub.local')).toBe('http://bizhub.local/');
+    expect(printerWebUrl('192.168.1.60:8080')).toBe('http://192.168.1.60:8080/');
+    expect(printerWebUrl('[fe80::1]:631')).toBe('http://[fe80::1]:631/');
+    expect(printerWebUrl('http://192.168.1.60/')).toBeNull();
+    expect(printerWebUrl('BRN30055C6F1D4C_P1@SMB')).toBeNull(); // a WSD / queue style port name
+    expect(printerWebUrl('192.168.1.60/ipp')).toBeNull();
+    expect(printerWebUrl('')).toBeNull();
+    expect(printerWebUrl(null)).toBeNull();
+  });
+
+  it('names a supply by its words when the type column says other — waste before toner', () => {
+    expect(inferSupplyType('Waste Toner Box WX-107', 'other')).toBe('wasteToner');
+    expect(inferSupplyType('Waste Toner Box', 'toner')).toBe('wasteToner');
+    expect(inferSupplyType('Waste Ink Tank', 'other')).toBe('wasteInk');
+    expect(inferSupplyType('Drum Unit Black', 'other')).toBe('opc');
+    expect(inferSupplyType('Imaging Unit C', 'other')).toBe('opc');
+    expect(inferSupplyType('Developer Cyan', 'other')).toBe('developer');
+    expect(inferSupplyType('Fusing Unit', 'other')).toBe('fuser');
+    expect(inferSupplyType('Transfer Belt Unit', 'other')).toBe('transferUnit');
+    expect(inferSupplyType('Toner Cartridge K', 'other')).toBe('toner');
+    expect(inferSupplyType('Ink Cartridge Black', 'other')).toBe('ink');
+    expect(inferSupplyType('Ozone Filter', 'other')).toBe('other');
+    expect(inferSupplyType('Black Toner', 'toner')).toBe('toner');
+    expect(inferSupplyType('Weird Thing', 'fuser')).toBe('fuser'); // a typed column wins
   });
 });

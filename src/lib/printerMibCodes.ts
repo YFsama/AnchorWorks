@@ -98,7 +98,56 @@ export const MIB_CODES: ErrorCodeEntry[] = [
   entry('alert-warning', 'Printer warning', 'warning', 'The printer reports a warning',
     'The printer’s alert table carries a warning; its text is in the detail.',
     ['Read the warning text (the detail); printing usually continues.', 'Clear the condition and refresh.'], ['refresh']),
+
+  /* ---------------- The wording of alerts and the panel line -------------------- */
+  entry('unit-end', 'Unit at its end', 'error', 'Drum or fuser at the end of its life',
+    'A long-life unit — drum, fusing unit, transfer belt — has reached its rated life; the printer asks for a replacement before it goes on.',
+    ['Replace the unit named in the detail: on an MFP the panel’s [Start Guidance] shows the route, the manual has the part number.', 'Fit a genuine unit or one with a fresh chip, so its life counter starts from zero.', 'Refresh.'], ['refresh']),
+  entry('banner-wait', 'Banner wait', 'info', 'Waiting for banner paper',
+    'The MFP is in its banner-printing wait state: the long sheet is not loaded, so the job is held.',    ['Load the banner sheet in the bypass tray as the tray marks show, then tap [Complete] on the panel.', 'Support the sheet as it leaves — the output tray is too short for a banner.', 'Tap [Exit] once the last banner is through, so ordinary jobs resume.']),
 ];
+
+
+
+
+
+
+
+
+/** What a bizhub does about the issues it shares with every MFP — appended to
+ *  the generic fixes when the reading came from a Konica Minolta (written for
+ *  the i-series: bizhub C250i / C300i / C360i; the part numbers are theirs). */
+const KM_TONER = [
+  'A bizhub names the colour on its panel; when a colour is out, [Continue] lets that job print in black only.',
+  'Do not replace a colour the panel does not name — each cartridge is tracked by its chip.',
+  'The bizhub C250i / C300i / C360i take TN-328K (black) and TN-328C / TN-328M / TN-328Y.',
+];
+
+export const KM_VENDOR_FIXES: Record<string, string[]> = {
+  'printer-mib.waste-full': [
+    'On a bizhub the panel offers [Start Guidance] — it animates opening the front door and sliding the box out; the new one goes back the same way until it clicks.',
+    'The bizhub C250i / C300i / C360i take the WX-107 waste toner box; the machine recognises a new one by itself, so no counter is reset by hand.',
+  ],
+  'printer-mib.waste-near-full': ['The bizhub C250i / C300i / C360i take the WX-107 waste toner box.'],
+  'printer-mib.noToner': KM_TONER,
+  'printer-mib.supply-empty': KM_TONER,
+  'printer-mib.supply-low': [KM_TONER[1]!, KM_TONER[2]!],
+  'printer-mib.unit-near-end': [
+    'On a bizhub the parts life counters are in the service menu (Counter → Life): the Tools tab’s bizhub guide says how to read them.',
+  ],
+  'printer-mib.unit-end': [
+    'On a bizhub the panel offers [Start Guidance] for the unit; after fitting a genuine one its chip starts the life counter from zero.',
+  ],
+  'printer-mib.inputTrayEmpty': [
+    'On a bizhub the panel names the tray and the size it is set to; change that size only in the tray’s paper settings (Utility → Paper Settings) so the driver follows.',
+  ],
+  'printer-mib.jammed': [
+    'A bizhub animates the jam route door by door — follow it in order and close every door firmly; the machine clears the message on its own.',
+  ],
+  'printer-mib.banner-wait': [
+    'Banner mode is switched on once in Utility → Banner Printing → Allow; the machine then waits per banner job.',
+  ],
+};
 
 /** A Konica Minolta trouble code seen in a live reading (alert text, display). */
 export const KM_TROUBLE_ENTRY: ErrorCodeEntry = {
