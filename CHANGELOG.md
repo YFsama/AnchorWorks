@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.23.0] — 2027-01-02
+
 ### Added — the cutter main line against AIDCut (切割记录 · 指定段恢复切割 · 自动复制)
 - **Cut records** (*Cutting* tab → *Cut records (n)*): every send — a job or a
   test cut — is kept on the computer with the bytes that went out: the open

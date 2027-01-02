@@ -12,7 +12,7 @@ import { plotterJobMonitor } from '../../lib/plotterJobMonitor';
 import { toast } from '../../lib/toast';
 
 /**
- * What 0.22 took from AIDCut, driven on the built dialog over a fake serial
+ * What 0.23 took from AIDCut, driven on the built dialog over a fake serial
  * line: cut records with their bytes (再刻 / 继续 / 删除), resuming a job
  * from a path, "Fill the material", the page edges in the placement picture,
  * and the marks' stand-off from the artwork. The libraries under them have
