@@ -6,6 +6,7 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.0] — 2027-01-02
 
 ### Added — any printer brand over the network (laser MFPs included)
 
