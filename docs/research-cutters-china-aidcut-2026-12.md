@@ -239,6 +239,30 @@ are true Béziers with the GDI+ kappa (0.4477).
 * A Chinese-language official AIDCut site or download portal (none found).
 * PRO-600's vendor; the "Multi sheets cutter" procedure text.
 
+## 7. The operator screen, item by item (2027-01-02)
+
+Two screenshots of the live 轮廓切割 (contour cut) dialog and its main window
+were compared with 0.22.0. What the vendor software offers, and where
+Anchorworks stands after this pass:
+
+| AIDCut | Anchorworks | Where |
+|---|---|---|
+| 端口设置 / baud / flow | ✅ port list with adapter chips, 9600 / no flow for clones | *Machine & debug* |
+| Auto-connect | ✅ the port that worked last time > CH340 > the only USB port; reconnects on open | `plotterConnect.ts` |
+| Connection shown | ✅ three honest states; **Nudge the head** proves a silent machine | the machine bar |
+| 预览 / 定位 | ✅ the placement picture: material, ⊕ start point, the job as the blade travels it, red outside | *Cutting* tab |
+| 预览切割 / 切割路径 | ✅ preview, path list, annotated code in Chinese, rehearsal | *Job & output* |
+| 水平 / 垂直偏移值 | ✅ (this pass) the marks' stand-off from the artwork, two inputs | *Job & output* |
+| 右侧 / 底端 | ✅ (this pass) right and bottom page-edge distances | the placement picture |
+| 段数 / Mark线宽 / 20 mm | ⚠️ four mark styles + size; no segment count / line weight (the marks are one cut line by design) | — |
+| 添加标记点 · 标记纸张方向 · 使用白色标记点 | ⚠️ print → cut adds the printer's own marks; no paper-direction mark, no white marks (backlog item 14) | `printMarks.ts` |
+| 自动复制（材料宽度 / 高度 + 间距） | ✅ (this pass) *Fill the material* from the told width and length | `cutPreview.fitArray` |
+| 单版打印间距（补偿到进纸） | ❌ paneling (backlog item 15) | — |
+| 指定标记点段恢复切割 | ✅ (this pass) *Resume from path k* on the job card and on every record | `plotterResume.ts` |
+| 数据传输进度 | ✅ bytes / percent / ETA / path k of n / head position | the job card |
+| 切割记录（作业名 / 切割类型 / 数量 / 删除） | ✅ (this pass) cut records with their bytes: again, resume, delete, clear | `plotterRecords.ts` |
+| 刷新端口 / 刻绘输出 / 结束 / 存U盘文件 | ✅ Refresh ports / Start cut / Stop / Save File | the Cutting tab, *Machine & debug* |
+
 ## Sources
 * lifengcnc.com — http://www.lifengcnc.com/products/
 * Sunfung — https://sunfung-tech.com ; ST350 manual: https://www.aaetum.com/brosur/Sunfung_ST350_Manual.pdf

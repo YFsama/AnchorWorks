@@ -11,7 +11,10 @@ import { buildAbortSnippet, buildCornerTour, buildLaserTest, lintJob, simulateMa
 import { snippetLang } from '../lib/dmpl';
 import { runAutoSetup, type AutoSetupResult } from '../lib/plotterAutoSetup';
 import { MACHINE_PROFILES, getMachineProfile, profileConnectInit, profileForceSpeed } from '../lib/machineProfiles';
-import { addJobLog, type MachineDraft, type MachineRecord } from '../lib/plotterRecords';
+import {
+  addCutRecord, addJobLog, clearCutRecords, currentDocumentName, deleteCutRecord, listCutRecords, updateCutRecord,
+  type CutLang, type CutRecord, type MachineDraft, type MachineRecord,
+} from '../lib/plotterRecords';
 import { estimateEtaSeconds, estimateTransferSeconds } from '../lib/plotterDiag';
 import { addPlotterBridges, addPlotterRegistrationMarks, addPlotterWeedBorder, clearPlotterBridges, clearPlotterRegistrationMarks, clearPlotterWeedBorders } from '../lib/cutPrepActions';
 import type { RegMarkStyle } from '../lib/cutContour';
@@ -33,12 +36,13 @@ import { useFocusRestore } from '../lib/hooks/useFocusRestore';
 import { CutPreview } from './CutPreview';
 import { PlotterConsole } from './PlotterConsole';
 import { AnnotatedCode, MachineSim } from './PlotterCodeViews';
-import { computeCanvasCutPreview, isCanvasPreviewWanted, paperHeightToMm, previewGeometry, setCanvasPreviewWanted, toCanvasCutPreview } from '../lib/cutPreview';
+import { computeCanvasCutPreview, cutPathBBox, isCanvasPreviewWanted, paperHeightToMm, previewGeometry, setCanvasPreviewWanted, toCanvasCutPreview } from '../lib/cutPreview';
 import { DryRunUnsafeError, buildDryRun } from '../lib/plotterCalibration';
 import { PlotterCalibration } from './PlotterCalibration';
 import { PlotterJobProgress } from './PlotterStatusChip';
 import { plotterJobMonitor, usePlotterJob } from '../lib/plotterJobMonitor';
 import { getLastJob, rememberJob, type LastPlotterJob } from '../lib/plotterLastJob';
+import { pathOffsets, resumeFromPath } from '../lib/plotterResume';
 import { connectCutter, disconnectCutter, reconnectAtBaud, usePlotterConnect } from '../lib/plotterConnectSession';
 import { chooseConnectPort, defaultBaudFor, initialBaud, suggestProfileForPort } from '../lib/plotterConnect';
 import { loadLastLink } from '../lib/plotterScan';
@@ -113,6 +117,28 @@ type PreviewMode = typeof PREVIEW_MODES[number];
  *  helpers; one pane mounts at a time. */
 const PLOTTER_TABS = ['home', 'output', 'cut', 'calibrate', 'machine'] as const;
 type PlotterTab = typeof PLOTTER_TABS[number];
+/** The newest whole job kept as a cut record, as "Cut again" wants it — the
+ *  dialog's fallback when this session has sent nothing yet. Test cuts are
+ *  not: the button is for the design. */
+function lastJobFromRecords(): LastPlotterJob | null {
+  const rec = listCutRecords().find(r => r.kind === 'job' && r.payload !== '');
+  return rec
+    ? { payload: rec.payload, lang: rec.lang, name: rec.name, shape: { copies: rec.copies, rows: rec.rows, widthMm: rec.widthMm, heightMm: rec.heightMm } }
+    : null;
+}
+
+/** What a send is beyond its bytes: the language a re-sent record is written
+ *  in (the abort snippet follows it), the name and shape its cut record
+ *  lists, and — for a resumed send — the whole job "Cut again" re-sends. */
+type StreamMeta = {
+  lang?: CutLang;
+  name?: string;
+  copies?: number;
+  rows?: number;
+  widthMm?: number;
+  heightMm?: number;
+  again?: LastPlotterJob;
+};
 /** The tab every open lands on, connected or not: the main line. */
 const LANDING_TAB: PlotterTab = 'home';
 /** Code-tab sub-views: raw text / per-statement explanation / animated
@@ -164,7 +190,10 @@ export function PlotterDialog() {
   // The last job that went out (this session) — what "Cut again" re-sends.
   // Remembered outside the component (plotterLastJob): the dialog unmounts
   // when it closes, and the spoiled sheet is noticed with it closed.
-  const [lastJob, setLastJob] = useState<LastPlotterJob | null>(getLastJob);
+  // This session's last job, else the newest cut record kept from an earlier
+  // one — "Cut again" needs no open document.
+  const [lastJob, setLastJob] = useState<LastPlotterJob | null>(() => getLastJob() ?? lastJobFromRecords());
+  const [recordsVersion, setRecordsVersion] = useState(0);
   // Only to know whether the job card is already offering "Cut again" (its
   // `done` phase), so the footer does not say it twice.
   const jobPhase = usePlotterJob().phase;
@@ -189,6 +218,9 @@ export function PlotterDialog() {
   // True while the operator paused the running job stream (see togglePauseJob).
   const [jobPaused, setJobPaused] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  /** The cut record of the send the job card describes — its resume control
+   *  continues THAT payload, whatever the design has done since. */
+  const lastRecordRef = useRef<CutRecord | null>(null);
   const [, linkTick] = useReducer((x: number) => x + 1, 0);
   // Preview mode: 'outline' = graphical SVG of the cut geometry (default —
   // it's what a cutter operator actually wants to verify), 'code' = the
@@ -220,6 +252,9 @@ export function PlotterDialog() {
   // Registration-mark recipe: shape + arm/shape size in mm (cutContour).
   const [markStyle, setMarkStyle] = useState<RegMarkStyle>('L');
   const [markArm, setMarkArm] = useState(10);
+  // How far the marks stand off the artwork (AIDCut's 水平 / 垂直偏移值).
+  const [markGapX, setMarkGapX] = useState(0);
+  const [markGapY, setMarkGapY] = useState(0);
   // ARMS registration emit toggle. The values live in opts.arms (so they
   // persist with the prefs blob); the toggle gates whether buildOut actually
   // passes the block — only valid with the Graphtec FC dialect (see plotter.ts).
@@ -516,6 +551,14 @@ export function PlotterDialog() {
     return h / (Number(doc.dpi) > 0 ? Number(doc.dpi) : 96) * 25.4;
     // opts is deliberately not a dep: only a manual length reads it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc]);
+  // The page's width the same way: the placement picture's right-edge distance.
+  const docWidthMm = useMemo(() => {
+    const w = Number(doc.width);
+    if (!Number.isFinite(w) || w <= 0) return 0;
+    if (doc.unit === 'mm') return w;
+    if (doc.unit === 'in') return w * 25.4;
+    return w / (Number(doc.dpi) > 0 ? Number(doc.dpi) : 96) * 25.4;
   }, [doc]);
   const canvasPaperHeightMm = opts.paperHeightManual
     ? paperHeightToMm(opts.paperHeightUnits, opts.unit)
@@ -1005,10 +1048,42 @@ export function PlotterDialog() {
    *  connection card already happened inside the gate. Every outcome that
    *  reached the wire lands in the job history (plotterRecords) so
    *  yesterday's working settings stay traceable. */
-  const streamJob = async (payload: string, successMsg: string, kind: 'job' | 'test-cut' = 'job'): Promise<boolean> => {
+  const streamJob = async (
+    payload: string,
+    successMsg: string,
+    kind: 'job' | 'test-cut' = 'job',
+    meta: StreamMeta = {},
+  ): Promise<boolean> => {
     if (!(await ensureLink())) return false;
     if (link.status !== 'connected') return false; // dropped between gate and send — nothing went out
+    // A record re-sent keeps its own language: the abort snippet follows it.
+    const jobLang: CutLang = meta.lang ?? lang;
     const bytes = new TextEncoder().encode(payload).length;
+    const cuts = simulateMachineCode(format, payload, opts.unit).cuts;
+    // Where each path's cut line begins: the "path k of n sent" read-out and
+    // the resume point of a send that stops (plotterResume).
+    const offsets = pathOffsets(payload, jobLang);
+    const piece = cutPathBBox(previewPaths);
+    // The cut record: this send, bytes and all — written when the bytes start
+    // (a send interrupted before its verdict is still a send), given its
+    // verdict in logJob. A re-cut or a resumed send is a record of its own,
+    // carrying the original's name and shape rather than today's design's.
+    const record = addCutRecord({
+      name: meta.name ?? currentDocumentName(),
+      kind,
+      lang: jobLang,
+      copies: meta.copies ?? (kind === 'job' ? copies : 1),
+      rows: meta.rows ?? (kind === 'job' ? rows : 1),
+      widthMm: meta.widthMm ?? (piece ? piece.x1 - piece.x0 : 0),
+      heightMm: meta.heightMm ?? (piece ? piece.y1 - piece.y0 : 0),
+      paths: cuts.length,
+      bytes,
+      seconds: 0,
+      result: 'ok',
+      stoppedAt: null,
+      payload,
+    });
+    lastRecordRef.current = record;
     const logJob = (result: 'ok' | 'aborted' | 'error', seconds: number, target: string) => {
       addJobLog({
         kind,
@@ -1023,6 +1098,9 @@ export function PlotterDialog() {
         materialId,
       });
       setJobLogVersion(v => v + 1);
+      // Where a stopped send had reached — the path its record resumes from.
+      updateCutRecord(record.id, { result, seconds, stoppedAt: result === 'ok' ? null : plotterJobMonitor.getSnapshot().pathSent });
+      setRecordsVersion(v => v + 1);
     };
     const abort = new AbortController();
     abortRef.current = abort;
@@ -1044,10 +1122,20 @@ export function PlotterDialog() {
       kind,
       format,
       unit: opts.unit,
-      cuts: simulateMachineCode(format, payload, opts.unit).cuts,
+      cuts,
+      pathOffsets: offsets,
       estimatedSeconds: kind === 'job' ? (stats.physicsSeconds ?? stats.seconds) : null,
     });
-    if (kind === 'job') { rememberJob(payload); setLastJob(getLastJob()); }
+    if (kind === 'job') {
+      // A resumed send leaves the WHOLE job as "the last job": cutting again
+      // means the design, not the half that was left.
+      const whole: LastPlotterJob = meta.again ?? {
+        payload, lang: jobLang, name: record.name,
+        shape: { copies: record.copies, rows: record.rows, widthMm: record.widthMm, heightMm: record.heightMm },
+      };
+      rememberJob(whole.payload, whole.lang, whole.name, whole.shape);
+      setLastJob(getLastJob());
+    }
     const t0 = nowMs();
     try {
       await link.send(payload, {
@@ -1066,7 +1154,7 @@ export function PlotterDialog() {
       if ((e as Error).name === 'AbortError') {
         // Stop safely: pen up (HP-GL) / feed hold (grbl) as a best effort.
         // pauseImmune so the snippet goes out even mid-pause.
-        await link.send(buildAbortSnippet(lang), { pauseImmune: true }).catch(() => undefined);
+        await link.send(buildAbortSnippet(jobLang), { pauseImmune: true }).catch(() => undefined);
         // Honest about what a stop can and cannot do: whatever the machine
         // already took into its buffer it will cut; the panel is the only
         // instant halt.
@@ -1228,7 +1316,44 @@ export function PlotterDialog() {
     if (outputBlocked) { toast.warn(outputBlockedReason, { title: t('Nothing to output') }); return; }
     setBusy(true);
     try {
-      await streamJob(lastJob.payload, t('✅ Sent to plotter'));
+      await streamJob(lastJob.payload, t('✅ Sent to plotter'), 'job', { lang: lastJob.lang, name: lastJob.name, ...lastJob.shape });
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  /** Cut a record again: its own bytes, in its own language — the same
+   *  "nothing to output" rule as Cut again above. */
+  const recutRecord = async (rec: CutRecord) => {
+    if (busy) return;
+    if (outputBlocked) { toast.warn(outputBlockedReason, { title: t('Nothing to output') }); return; }
+    setBusy(true);
+    try {
+      await streamJob(rec.payload, t('✅ Sent to plotter'), rec.kind, {
+        lang: rec.lang, name: rec.name, copies: rec.copies, rows: rec.rows, widthMm: rec.widthMm, heightMm: rec.heightMm,
+      });
+    } catch (e) { toast.error((e as Error).message); }
+    finally { setBusy(false); }
+  };
+
+  /** Send a record's paths from `from` on: a job that stopped part-way is
+   *  finished without cutting what is already cut again (plotterResume). No
+   *  preflight — the bytes went through it when they first went out. */
+  const resumeRecord = async (rec: CutRecord, from: number) => {
+    if (busy) return;
+    const payload = resumeFromPath(rec.payload, rec.lang, from);
+    if (payload === null) {
+      toast.warn(t('This job cannot be split — resuming needs an HP-GL or DM-PL job and a path between the first and the last.'), { title: t('Resume from path') });
+      return;
+    }
+    setBusy(true);
+    try {
+      const whole: LastPlotterJob = {
+        payload: rec.payload, lang: rec.lang, name: rec.name,
+        shape: { copies: rec.copies, rows: rec.rows, widthMm: rec.widthMm, heightMm: rec.heightMm },
+      };
+      await streamJob(payload, t('✅ Sent to plotter'), rec.kind, {
+        lang: rec.lang, name: rec.name, copies: rec.copies, rows: rec.rows, widthMm: rec.widthMm, heightMm: rec.heightMm, again: whole,
+      });
     } catch (e) { toast.error((e as Error).message); }
     finally { setBusy(false); }
   };
@@ -1379,7 +1504,7 @@ export function PlotterDialog() {
     });
   };
 
-  const addRegMarks = () => addPlotterRegistrationMarks(t, markStyle, markArm);
+  const addRegMarks = () => addPlotterRegistrationMarks(t, markStyle, markArm, 5, markGapX, markGapY);
   const clearRegMarks = () => clearPlotterRegistrationMarks(t);
 
   const applyWeedGridPreset = (value: string) => {
@@ -2362,6 +2487,7 @@ export function PlotterDialog() {
               paperHeightMm={canvasPaperHeightMm}
               materialWidthMm={materialWidthMm}
               docHeightMm={docHeightMm}
+              docWidthMm={docWidthMm}
               stats={stats}
               canSend={canSend}
               busy={busy}
@@ -2374,6 +2500,11 @@ export function PlotterDialog() {
               materialLibrary={materialLibrary}
               materialId={materialId}
               applyMaterial={applyMaterial}
+              recordsVersion={recordsVersion}
+              onRecutRecord={(rec) => { void recutRecord(rec); }}
+              onResumeRecord={(rec, from) => { void resumeRecord(rec, from); }}
+              onDeleteRecord={(id) => { deleteCutRecord(id); setRecordsVersion(v => v + 1); }}
+              onClearRecords={() => { clearCutRecords(); setRecordsVersion(v => v + 1); }}
             />
           </div>
           )}
@@ -3522,6 +3653,30 @@ export function PlotterDialog() {
                     aria-label={t('Mark size (mm)')}
                     title={t('Arm length for L/cross marks, side/diameter for square/circle marks.')}
                   />
+                  {/* AIDCut's 水平 / 垂直偏移值: the marks' stand-off from the artwork. */}
+                  <span
+                    className="ml-1 inline-flex items-center gap-0.5 text-muted"
+                    role="group"
+                    aria-label={t('Mark gap from the artwork')}
+                    title={t('How far the marks stand off the artwork — sideways and up-and-down (mm). 0 puts the L corners on its box.')}
+                  >
+                    <span aria-hidden="true">↔</span>
+                    <input
+                      type="number" min={0} max={100} step={0.5} value={markGapX}
+                      onChange={(e) => setMarkGapX(Math.max(0, Math.min(100, +e.target.value || 0)))}
+                      className="input-num w-10! py-0.5! text-[10px]! text-center"
+                      aria-label={t('Mark gap X (mm)')}
+                      data-testid="plotter-mark-gap-x"
+                    />
+                    <span aria-hidden="true">↕</span>
+                    <input
+                      type="number" min={0} max={100} step={0.5} value={markGapY}
+                      onChange={(e) => setMarkGapY(Math.max(0, Math.min(100, +e.target.value || 0)))}
+                      className="input-num w-10! py-0.5! text-[10px]! text-center"
+                      aria-label={t('Mark gap Y (mm)')}
+                      data-testid="plotter-mark-gap-y"
+                    />
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -3932,7 +4087,12 @@ export function PlotterDialog() {
           )}
           {/* Stream progress → machine phase (shared monitor, see
               PlotterStatusChip.tsx). Transfer done is NOT cut done. */}
-          <PlotterJobProgress onTogglePause={() => { void togglePauseJob(); }} onStop={cancelJob} onCutAgain={lastJob && !busy ? () => { void cutAgain(); } : undefined} />
+          <PlotterJobProgress
+            onTogglePause={() => { void togglePauseJob(); }}
+            onStop={cancelJob}
+            onCutAgain={lastJob && !busy ? () => { void cutAgain(); } : undefined}
+            onResume={(path) => { const rec = lastRecordRef.current; if (rec) void resumeRecord(rec, path); }}
+          />
           {tab === 'home' ? (
             <div className="flex items-center gap-2 pt-3 mt-2 border-t border-border" role="group" aria-label={t('Plotter output actions')}>
               <button type="button" className="btn" onClick={close}>{t('Close')}</button>

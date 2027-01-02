@@ -12,7 +12,11 @@
  *    out, at which settings, how long it took, and whether it completed.
  *    The record to check when yesterday's job cut fine and today's doesn't.
  *
- * Both blobs are sanitised on load; corrupt or hand-edited entries are
+ *  - Cut records (`vector.plotter.cuts`, see the bottom of this file): the
+ *    last 20 sends WITH THEIR BYTES — for "Cut again" and "Resume from
+ *    path" without the document that made them.
+ *
+ * All blobs are sanitised on load; corrupt or hand-edited entries are
  * dropped rather than wedging the dialog.
  */
 
@@ -182,4 +186,151 @@ export function addJobLog(entry: Omit<JobLogEntry, 'ts'>): void {
 
 export function clearJobLog(): void {
   writeJson(JOBLOG_KEY, []);
+}
+
+/* ------------------------------------------------------------------ */
+
+/**
+ * Cut records (`vector.plotter.cuts`): the last few jobs WITH THEIR BYTES.
+ *
+ * The job log above says what settings a send had; a cut record is the send
+ * itself — kept so that "Cut again" needs no open document and a job that
+ * stopped part-way can be resumed from the path it stopped at (AIDCut's
+ * 切割记录 / 指定段恢复切割). Newest first; a record too long to keep is
+ * still listed, without bytes. The whole store stays under a byte budget:
+ * localStorage is shared with autosave, the machines and the materials, and
+ * one 5 MB job must not squeeze them out.
+ */
+
+const CUTS_KEY = 'vector.plotter.cuts';
+/** How many recent sends are listed. */
+export const CUT_RECORD_LIMIT = 20;
+/** Characters of payload kept in all records together (≈ twice that in bytes
+ *  on disk — localStorage is UTF-16). One record over it keeps no bytes. */
+export const CUT_RECORD_CHARS = 800_000;
+
+/** The language a payload is written in — the abort snippet of a re-send
+ *  (and whether it can be resumed) depends on it, not on today's settings. */
+export type CutLang = 'gcode' | 'hpgl' | 'dmpl';
+
+export interface CutRecord {
+  id: string;
+  ts: number;
+  /** The open document's name when the job went out ('' = none). */
+  name: string;
+  kind: 'job' | 'test-cut';
+  lang: CutLang;
+  copies: number;
+  rows: number;
+  /** One piece, document mm. */
+  widthMm: number;
+  heightMm: number;
+  /** Pen-down paths in the payload — the whole array, copies × rows. */
+  paths: number;
+  bytes: number;
+  /** How long the transfer took (s). */
+  seconds: number;
+  result: 'ok' | 'aborted' | 'error';
+  /** The 1-based path the transfer had reached when the send stopped; null
+   *  for one that went out whole. The machine's buffer may have carried it
+   *  a little further — the operator goes by the material. */
+  stoppedAt: number | null;
+  /** The exact bytes that went out; '' when too long to keep. */
+  payload: string;
+}
+
+/** The open document's name, from the window title App keeps in sync
+ *  ("● name — Anchorworks", or just "Anchorworks" when none is open);
+ *  '' for an unnamed design. */
+export function currentDocumentName(): string {
+  if (typeof document === 'undefined') return '';
+  const name = document.title.replace(/^●\s*/, '').replace(/\s*[—–-]\s*Anchorworks\s*$/i, '').trim();
+  return /^anchorworks$/i.test(name) ? '' : name;
+}
+
+let cutSeq = 1;
+function newCutId(): string {
+  return `cut-${Date.now().toString(36)}-${(cutSeq++).toString(36)}`;
+}
+
+function sanitizeCutRecord(raw: unknown): CutRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<CutRecord>;
+  if (typeof r.id !== 'string' || !r.id) return null;
+  if (r.kind !== 'job' && r.kind !== 'test-cut') return null;
+  if (r.lang !== 'gcode' && r.lang !== 'hpgl' && r.lang !== 'dmpl') return null;
+  if (r.result !== 'ok' && r.result !== 'aborted' && r.result !== 'error') return null;
+  if (typeof r.payload !== 'string') return null;
+  return {
+    id: r.id,
+    ts: isFiniteNum(r.ts, 0, 8.64e15) ? r.ts : Date.now(),
+    name: typeof r.name === 'string' ? r.name.slice(0, 80) : '',
+    kind: r.kind,
+    lang: r.lang,
+    copies: isFiniteNum(r.copies, 1, 1000) ? Math.round(r.copies) : 1,
+    rows: isFiniteNum(r.rows, 1, 1000) ? Math.round(r.rows) : 1,
+    widthMm: isFiniteNum(r.widthMm, 0, 1e6) ? r.widthMm : 0,
+    heightMm: isFiniteNum(r.heightMm, 0, 1e6) ? r.heightMm : 0,
+    paths: isFiniteNum(r.paths, 0, 1e6) ? Math.round(r.paths) : 0,
+    bytes: isFiniteNum(r.bytes, 0, 1e9) ? Math.round(r.bytes) : 0,
+    seconds: isFiniteNum(r.seconds, 0, 8.64e7) ? Math.round(r.seconds * 10) / 10 : 0,
+    result: r.result,
+    stoppedAt: isFiniteNum(r.stoppedAt, 1, 1e6) ? Math.round(r.stoppedAt) : null,
+    payload: r.payload,
+  };
+}
+
+function writeCuts(records: CutRecord[]): void {
+  try {
+    window.localStorage.setItem(CUTS_KEY, JSON.stringify(records));
+  } catch {
+    // Over the quota (autosave has grown since): the list without its bytes
+    // still tells the operator what went out when.
+    try {
+      window.localStorage.setItem(CUTS_KEY, JSON.stringify(records.map(r => ({ ...r, payload: '' }))));
+    } catch { /* private mode — records just won't persist */ }
+  }
+}
+
+/** Cut records, newest first, corrupt rows dropped. */
+export function listCutRecords(): CutRecord[] {
+  if (typeof window === 'undefined') return [];
+  const arr = readJson<unknown[]>(CUTS_KEY);
+  if (!Array.isArray(arr)) return [];
+  const out: CutRecord[] = [];
+  for (const raw of arr) {
+    const r = sanitizeCutRecord(raw);
+    if (r && !out.some(x => x.id === r.id)) out.push(r);
+  }
+  out.sort((a, b) => b.ts - a.ts);
+  return out.slice(0, CUT_RECORD_LIMIT);
+}
+
+/** Add a send as the newest record. Returns it with its id; the oldest
+ *  records give up their bytes first when the budget is passed. */
+export function addCutRecord(entry: Omit<CutRecord, 'id' | 'ts'>): CutRecord {
+  const record: CutRecord = { ...entry, id: newCutId(), ts: Date.now() };
+  if (record.payload.length > CUT_RECORD_CHARS) record.payload = '';
+  const list = [record, ...listCutRecords()].slice(0, CUT_RECORD_LIMIT);
+  let total = list.reduce((n, r) => n + r.payload.length, 0);
+  for (let i = list.length - 1; i > 0 && total > CUT_RECORD_CHARS; i--) {
+    total -= list[i].payload.length;
+    list[i] = { ...list[i], payload: '' };
+  }
+  if (typeof window !== 'undefined') writeCuts(list);
+  return record;
+}
+
+/** How a finished send turned out (the record is written when the bytes
+ *  START, the verdict when they end). */
+export function updateCutRecord(id: string, patch: Partial<Pick<CutRecord, 'result' | 'seconds' | 'stoppedAt'>>): void {
+  writeCuts(listCutRecords().map(r => (r.id === id ? { ...r, ...patch } : r)));
+}
+
+export function deleteCutRecord(id: string): void {
+  writeCuts(listCutRecords().filter(r => r.id !== id));
+}
+
+export function clearCutRecords(): void {
+  writeCuts([]);
 }

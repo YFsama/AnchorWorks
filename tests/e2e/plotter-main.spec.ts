@@ -262,4 +262,67 @@ test.describe('the cutter main line (virtual plotter)', () => {
     await shot(page, dialog, 'home-dmpl-done');
     expectNoPlotterErrors(errors);
   });
+
+  test('⑦ cut records keep the job with its bytes and cut it again from the list; Fill the material; the page edges', async ({ page }) => {
+    test.setTimeout(120_000);
+    const errors = attachErrors(page);
+    await stubSerialNone(page);
+    await setupSession(page);
+    const dialog = await openPlotter(page);
+    await pickVirtualPlotter(dialog);
+
+    // Fill the material: the note names the array the generator would lay
+    // out, and the button applies exactly that.
+    await setNumber(page, dialog.locator('[data-testid="plotter-home-material-width"]'), '600');
+    await setNumber(page, dialog.locator('[data-testid="plotter-home-material-length"]'), '1000');
+    const note = dialog.locator('[data-testid="plotter-home-fill-note"]');
+    await expect(note).toContainText('pieces on 600 × 1000 mm');
+    const named = /(\d+) across × (\d+) rows = (\d+) pieces/.exec((await note.textContent())!)!;
+    await dialog.locator('[data-testid="plotter-home-fill"]').click();
+    await expect(dialog.locator('[data-testid="plotter-home-copies"]')).toHaveValue(named[1]);
+    await expect(dialog.locator('[data-testid="plotter-home-rows"]')).toHaveValue(named[2]);
+    await expect(dialog.locator('[data-testid="plotter-placement-size"]')).toContainText(`${named[1]} × ${named[2]}`);
+    await shot(page, dialog, 'home-filled');
+    // Back to one piece — the rehearsal does not need the array.
+    await setNumber(page, dialog.locator('[data-testid="plotter-home-copies"]'), '1');
+    await setNumber(page, dialog.locator('[data-testid="plotter-home-rows"]'), '1');
+
+    // Page placement: how far the design sits from the page's right and
+    // bottom edges; the job placement has no page to measure from.
+    await dialog.locator('[data-testid="plotter-home-placement-page"]').click();
+    const edges = dialog.locator('[data-testid="plotter-placement-edges"]');
+    await expect(edges).toContainText(/^Right edge \d+ mm · Bottom edge \d+ mm$/);
+    await dialog.locator('[data-testid="plotter-home-placement-job"]').click();
+    await expect(edges).toHaveCount(0);
+
+    // The job, then its record: kept with the bytes, listed with what it is.
+    await bar(dialog).locator('[data-testid="plotter-connect"]').click();
+    await expect(bar(dialog)).toHaveAttribute('data-plotter-link-phase', 'verified', { timeout: 10_000 });
+    const toggle = dialog.locator('[data-testid="plotter-records-toggle"]');
+    await expect(toggle).toContainText('Cut records (0)');
+    await dialog.locator('[data-testid="plotter-start-cut"]').click();
+    await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', 'done', { timeout: 60_000 });
+    await expect(toggle).toContainText('Cut records (1)');
+    await toggle.click();
+    const records = dialog.locator('[data-testid="plotter-record"]');
+    await expect(records).toHaveCount(1);
+    await expect(records.first()).toHaveAttribute('data-result', 'ok');
+    await expect(records.first()).toContainText('Untitled');
+    await expect(records.first()).toContainText('1 × 1');
+    await shot(page, dialog, 'home-records');
+
+    // Cut again from the list — the same bytes, and a second record.
+    await dialog.locator('[data-testid="plotter-record-again"]').click();
+    await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', /sending|sent|busy|done/, { timeout: 10_000 });
+    await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', 'done', { timeout: 60_000 });
+    await expect(records).toHaveCount(2);
+
+    // Delete one, clear the rest.
+    await dialog.locator('[data-testid="plotter-record-delete"]').first().click();
+    await expect(records).toHaveCount(1);
+    await dialog.locator('[data-testid="plotter-records-clear"]').click();
+    await expect(dialog.locator('[data-testid="plotter-records-empty"]')).toContainText('No cut records yet');
+    await expect(toggle).toContainText('Cut records (0)');
+    expectNoPlotterErrors(errors);
+  });
 });

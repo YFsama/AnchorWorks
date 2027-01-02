@@ -9,13 +9,16 @@
  * control here writes the same PlotterOptions the advanced tabs edit.
  */
 
-import type { Dispatch, SetStateAction } from 'react';
-import { FlaskConical, Move, Layers, ChevronRight, Scissors, RotateCcw } from 'lucide-react';
+import { useMemo, type Dispatch, type SetStateAction } from 'react';
+import { FlaskConical, Move, Layers, ChevronRight, Scissors, RotateCcw, LayoutGrid } from 'lucide-react';
 import { useT } from '../lib/i18n';
 import { usePlotterConnect } from '../lib/plotterConnectSession';
+import { fitArray, previewGeometry } from '../lib/cutPreview';
+import type { CutRecord } from '../lib/plotterRecords';
 import type { PlotterOptions } from '../lib/plotter';
 import type { LibraryMaterial } from '../lib/userMaterials';
 import type { CutPath } from '../store/editor';
+import { PlotterCutRecords } from './PlotterCutRecords';
 import { PlotterPlacement } from './PlotterPlacement';
 import { PLACEMENT_OPTIONS, ORIGIN_OPTIONS } from './plotterHomeOptions';
 
@@ -31,6 +34,8 @@ interface PlotterHomePaneProps {
   paperHeightMm: number;
   materialWidthMm: number | null;
   docHeightMm: number;
+  /** The page's width (mm): the placement picture's right-edge distance. */
+  docWidthMm: number;
   /** Job stats the footer and the summary read: path count, cut time. */
   stats: { paths: number; seconds: number; physicsSeconds?: number };
   canSend: boolean;
@@ -46,6 +51,12 @@ interface PlotterHomePaneProps {
   materialLibrary: LibraryMaterial[];
   materialId: string;
   applyMaterial: (id: string) => void;
+  /** Cut records (the last sends with their bytes) and what the dialog does with one. */
+  recordsVersion: number;
+  onRecutRecord: (record: CutRecord) => void;
+  onResumeRecord: (record: CutRecord, from: number) => void;
+  onDeleteRecord: (id: string) => void;
+  onClearRecords: () => void;
 }
 
 /** Speed / force chips for a vinyl cutter: the two numbers a shop dials. */
@@ -53,8 +64,9 @@ const SPEED_CHIPS = [10, 20, 30, 50];
 const FORCE_CHIPS = [40, 60, 80, 120, 170];
 
 export function PlotterHomePane({
-  opts, setOpts, format, previewPaths, paperHeightMm, materialWidthMm, docHeightMm, stats, canSend, busy,
+  opts, setOpts, format, previewPaths, paperHeightMm, materialWidthMm, docHeightMm, docWidthMm, stats, canSend, busy,
   showOnCanvas, setShowOnCanvas, onOpenTab, onOpenCutContour, onTestCut, onMoveHead, materialLibrary, materialId, applyMaterial,
+  recordsVersion, onRecutRecord, onResumeRecord, onDeleteRecord, onClearRecords,
 }: PlotterHomePaneProps) {
   const t = useT();
   const conn = usePlotterConnect();
@@ -65,6 +77,16 @@ export function PlotterHomePane({
   const rows = Math.max(1, Math.round(opts.rows ?? 1));
   const rowGap = opts.rowGapUnits ?? copyGap;
   const hasPaths = previewPaths.length > 0;
+  const copyGapMm = unit === 'mm' ? copyGap : copyGap * 25.4;
+  const rowGapMm = unit === 'mm' ? rowGap : rowGap * 25.4;
+  // What "Fill the material" would set: copies and rows at the generator's
+  // own pitch, from the job's far edges to the material's — the same
+  // geometry the picture draws, so the number it names is the one cut.
+  const farEdges = useMemo(() => previewGeometry({
+    paths: previewPaths, originBottomLeft: opts.originBottomLeft, paperHeightMm, mirror: !!opts.mirror, placement, materialWidthMm,
+    copies, copyGapMm, rows, rowGapMm,
+  }).machineBboxMm, [previewPaths, opts.originBottomLeft, paperHeightMm, opts.mirror, placement, materialWidthMm, copies, copyGapMm, rows, rowGapMm]);
+  const fill = farEdges ? fitArray({ x1: farEdges.x1, y1: farEdges.y1 }, copyGapMm, rowGapMm, materialWidthMm, paperHeightMm) : null;
   // Sending is possible from "open" too: the job itself proves the link.
   const linkUp = conn.phase === 'open' || conn.phase === 'verified';
   // Roland / Graphtec dialects carry force and speed in the job header; the
@@ -96,9 +118,11 @@ export function PlotterHomePane({
                 materialWidthMm={materialWidthMm}
                 placement={placement}
                 copies={copies}
-                copyGapMm={unit === 'mm' ? copyGap : copyGap * 25.4}
+                copyGapMm={copyGapMm}
                 rows={rows}
-                rowGapMm={unit === 'mm' ? rowGap : rowGap * 25.4}
+                rowGapMm={rowGapMm}
+                pageWidthMm={docWidthMm}
+                pageHeightMm={docHeightMm}
               />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-center" data-testid="plotter-home-empty">
@@ -375,6 +399,29 @@ export function PlotterHomePane({
               />
             </label>
           </div>
+
+          {/* AIDCut's 自动复制: the array a known piece of material takes. */}
+          <div className="-mt-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+            <button
+              type="button"
+              className="btn py-0.5! px-1.5! text-[10px]! flex items-center gap-0.5"
+              disabled={!fill || !hasPaths || materialWidthMm === null || (fill.copies === copies && fill.rows === rows)}
+              onClick={() => { if (fill) setOpts(o => ({ ...o, copies: fill.copies, rows: fill.rows })); }}
+              title={t('Sets copies and rows to what fits the material width and length, at the gaps above.')}
+              data-testid="plotter-home-fill"
+            >
+              <LayoutGrid size={11} aria-hidden="true" />{t('Fill the material')}
+            </button>
+            <span className="text-muted tabular-nums" data-testid="plotter-home-fill-note">
+              {!hasPaths
+                ? t('Copies and rows that fit the material, once there is a design.')
+                : materialWidthMm === null
+                  ? t('Tell the material width first — copies and rows then follow from it and the length.')
+                  : fill && t('{c} across × {r} rows = {n} pieces on {w} × {l} mm')
+                      .replace('{c}', String(fill.copies)).replace('{r}', String(fill.rows)).replace('{n}', String(fill.copies * fill.rows))
+                      .replace('{w}', String(Math.round(materialWidthMm))).replace('{l}', String(Math.round(paperHeightMm)))}
+            </span>
+          </div>
         </section>
       </div>
 
@@ -388,6 +435,18 @@ export function PlotterHomePane({
         ))}
         {!canSend && <span className="text-warning">{t('Direct USB sending needs the desktop app or Chrome/Edge — Save File works everywhere.')}</span>}
         {canSend && !linkUp && <span className="text-muted">· {t('Connect the cutter above — Start cut will also connect by itself.')}</span>}
+      </div>
+      {/* The last sends with their bytes: cut one again, resume one that
+          stopped. Collapsed — an ordinary job never opens it. */}
+      <div className="mt-1.5">
+        <PlotterCutRecords
+          version={recordsVersion}
+          busy={busy}
+          onRecut={onRecutRecord}
+          onResume={onResumeRecord}
+          onDelete={onDeleteRecord}
+          onClear={onClearRecords}
+        />
       </div>
     </div>
   );

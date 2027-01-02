@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  computeCanvasCutPreview, cutPathBBox, paperHeightToMm, previewGeometry, svgTransformsToCss, toCanvasCutPreview,
+  computeCanvasCutPreview, cutPathBBox, fitArray, paperHeightToMm, previewGeometry, svgTransformsToCss, toCanvasCutPreview,
 } from '../cutPreview';
 import { useEditor, type CanvasCutPreview, type CutPath } from '../../store/editor';
 import { History } from '../history';
@@ -375,5 +375,51 @@ describe("previewGeometry — 'job' placement (the default since 0.22)", () => {
   it('nothing to measure: the origin falls back to the page corner', () => {
     const g = previewGeometry({ paths: [], originBottomLeft: true, paperHeightMm: 210, mirror: false });
     expect(g.originMm).toEqual({ x: 0, y: 210 });
+  });
+});
+
+describe('fitArray — copies × rows that fill a known material', () => {
+  it('counts at the generator\'s own pitch (the job\'s far edge plus the gap)', () => {
+    // 100 × 60 job, 5 mm gaps: pitch 105 × 65. Across 300: 1 + ⌊200 / 105⌋ = 2;
+    // along 500: 1 + ⌊440 / 65⌋ = 7.
+    expect(fitArray({ x1: 100, y1: 60 }, 5, 5, 300, 500)).toEqual({ copies: 2, rows: 7 });
+    // Exactly filling counts the last piece: 100 + 2 × 105 = 310.
+    expect(fitArray({ x1: 100, y1: 60 }, 5, 5, 310, 60)).toEqual({ copies: 3, rows: 1 });
+  });
+
+  it('an unknown limit — or one the first piece overruns — leaves that count at 1', () => {
+    expect(fitArray({ x1: 100, y1: 60 }, 5, 5, null, 500)).toEqual({ copies: 1, rows: 7 });
+    expect(fitArray({ x1: 100, y1: 60 }, 5, 5, 0, 500)).toEqual({ copies: 1, rows: 7 });
+    expect(fitArray({ x1: 100, y1: 60 }, 5, 5, 300, null)).toEqual({ copies: 2, rows: 1 });
+    expect(fitArray({ x1: 100, y1: 60 }, 5, 5, 80, 50)).toEqual({ copies: 1, rows: 1 });
+  });
+
+  it('a page-placed job counts from where it sits — at the generator\'s pitch, its far edge plus the gap', () => {
+    // The first piece ends at x = 160; replicateJob puts the next 165 further
+    // on (the far edge plus the gap, whatever the piece's own width): 325
+    // fits a 330 mm sheet, 490 does not.
+    expect(fitArray({ x1: 160, y1: 60 }, 5, 5, 330, 500)).toEqual({ copies: 2, rows: 7 });
+    expect(fitArray({ x1: 160, y1: 60 }, 5, 5, 300, 500)).toEqual({ copies: 1, rows: 7 });
+  });
+
+  it('caps at the UI maximum and never returns 0', () => {
+    expect(fitArray({ x1: 10, y1: 10 }, 1, 1, 100_000, 100_000)).toEqual({ copies: 50, rows: 50 });
+    expect(fitArray({ x1: 10, y1: 10 }, 1, 1, 100_000, 100_000, 3)).toEqual({ copies: 3, rows: 3 });
+    expect(fitArray({ x1: 0, y1: 0 }, 0, 0, 100, 100)).toEqual({ copies: 1, rows: 1 });
+  });
+
+  it('agrees with replicateJob: what it names fits, and one more would not', () => {
+    const job: CutPath = { id: 'p', points: [[0, 0], [100, 0], [100, 60], [0, 60]], closed: true, kind: 'outline' };
+    const fit = fitArray({ x1: 100, y1: 60 }, 5, 5, 300, 500);
+    const polys = [{ points: job.points, closed: true }];
+    const laid = replicateJob(polys, fit.copies, 5, fit.rows, 5);
+    const xs = laid.flatMap(p => p.points.map(([x]) => x));
+    const ys = laid.flatMap(p => p.points.map(([, y]) => y));
+    expect(Math.max(...xs)).toBeLessThanOrEqual(300);
+    expect(Math.max(...ys)).toBeLessThanOrEqual(500);
+    const oneMore = replicateJob(polys, fit.copies + 1, 5, fit.rows + 1, 5);
+    const mx = Math.max(...oneMore.flatMap(p => p.points.map(([x]) => x)));
+    const my = Math.max(...oneMore.flatMap(p => p.points.map(([, y]) => y)));
+    expect(mx > 300 || my > 500).toBe(true);
   });
 });

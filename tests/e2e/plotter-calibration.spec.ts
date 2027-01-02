@@ -518,7 +518,9 @@ test.describe('plotter dialog — Calibrate & test, job progress, canvas preview
     await expect(jobCard(dialog)).toHaveAttribute('data-plotter-job', 'sending', { timeout: 10_000 });
     await expect(jobCard(dialog)).toContainText(/Sending to the cutter…\s*\d+\/\d+ B \(\d+%\)/);
     await expect(jobCard(dialog)).toContainText('elapsed');
-    await expect(jobCard(dialog)).toContainText('paths');
+    // Since 0.23 a machine that answers nothing mid-stream still counts the
+    // paths by bytes sent (it used to read "–/10 paths").
+    await expect(jobCard(dialog)).toContainText(/path \d+ of 10 sent/);
     await expect(dialog.getByRole('button', { name: 'Stop job', exact: true })).toBeEnabled();
     await shot(page, dialog, 'progress-sending-1440x900');
 

@@ -2659,6 +2659,8 @@ function buildTopics(t: (k: string) => string): Topic[] {
             <li>The job card shows the transfer, then the machine phase. <strong>Pause</strong> holds the stream between chunks; <strong>Stop</strong> aborts it and raises the blade. Whatever the machine already took into its buffer it may still cut — the panel's Pause / Stop is the instant halt.</li>
             <li>A machine that reports nothing counts down the estimated cut time; when the head stops, press <strong>It finished</strong>.</li>
             <li><strong>Cut again</strong> re-sends the last job — same design, same settings — for a spoiled sheet or one more copy.</li>
+            <li>A machine that reports nothing still counts the paths as they go out: <strong>path k of n sent</strong>. After a <strong>Stop</strong> the card names the path it stopped at and offers <strong>Resume from path</strong> — the rest of the job, without cutting what is done again. Go by what is on the material: the machine's buffer may have carried it a path or two further.</li>
+            <li><strong>Cut records</strong> (next to <em>More</em> on the Cutting tab) keeps the last twenty sends with their bytes: cut one again without opening its document, resume one that stopped, delete or clear. <strong>Fill the material</strong> sets the copies and rows that fit the material width and length you told.</li>
           </UL>
           <H>No machine at hand — rehearse</H>
           <P>

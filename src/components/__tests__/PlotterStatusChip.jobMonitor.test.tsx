@@ -5,6 +5,7 @@ import { PlotterJobProgress, PlotterStatusChip } from '../PlotterStatusChip';
 import { getSharedPlotterLink } from '../../lib/plotterLink';
 import { plotterJobMonitor } from '../../lib/plotterJobMonitor';
 import { generateGCode, generateHPGL, defaultPlotterOptions } from '../../lib/plotter';
+import { pathOffsets, pathReached } from '../../lib/plotterResume';
 import { toast } from '../../lib/toast';
 
 /**
@@ -244,5 +245,95 @@ describe('PlotterStatusChip — job monitor', () => {
     await pass(400);
     expect(['sent', 'busy']).toContain(monitorButton(chip).getAttribute('data-plotter-job'));
     expect(wire.text()).toContain('OA;'); // stream over: the read-out resumes
+  }, 15000);
+});
+
+describe('PlotterJobProgress — "path k of n" from the bytes sent, and resume after a stop', () => {
+  /** A machine that takes the bytes and says nothing — most Chinese clones. */
+  function silentMachine(): Machine {
+    return { attach: () => undefined, onChar: () => undefined };
+  }
+  const setValue = (el: HTMLInputElement, value: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    roots = [];
+    window.localStorage.clear();
+  });
+
+  afterEach(async () => {
+    act(() => { for (const r of roots) r.unmount(); });
+    plotterJobMonitor.dismiss();
+    await getSharedPlotterLink().close().catch(() => undefined);
+    host.remove();
+    Object.defineProperty(window.navigator, 'serial', { value: undefined, configurable: true });
+  });
+
+  it('a silent machine: the card counts the paths by bytes sent; a stop names the path and offers to resume from it', async () => {
+    const wire = fakeSerial(silentMachine());
+    const link = getSharedPlotterLink();
+    await link.open({ baud: 9600, flowControl: 'none' });
+    const offsets = pathOffsets(HPGL, 'hpgl');
+    expect(offsets).toHaveLength(300);
+    const onResume = vi.fn();
+    const c = mount(<PlotterJobProgress onTogglePause={() => {}} onStop={() => {}} onResume={onResume} />);
+    const abort = new AbortController();
+    let sending: Promise<void> = Promise.resolve();
+    act(() => {
+      const jobId = plotterJobMonitor.start({ total: bytes(HPGL), kind: 'job', format: 'hpgl', unit: 'mm', cuts: [], pathOffsets: offsets });
+      sending = link.send(HPGL, { jobId, signal: abort.signal });
+    });
+
+    await pass(400);
+    expect(jobPhase(c)).toBe('sending');
+    const read = jobCard(c)!.textContent!.match(/path (\d+) of 300 sent/);
+    expect(read).not.toBeNull();
+    const k = Number(read![1]);
+    expect(k).toBeGreaterThanOrEqual(1);
+    // The count is the paths whose cut line the wire has reached so far.
+    const sent = bytes(wire.text());
+    expect(k).toBe(pathReached(offsets, sent));
+    expect(sent).toBeLessThan(bytes(HPGL));
+
+    act(() => { abort.abort(); });
+    await act(async () => { await sending.catch(() => undefined); });
+    await pass(150);
+    expect(jobPhase(c)).toBe('failed');
+    expect(jobCard(c)!.textContent).toContain('Stopped — blade raised');
+    expect(jobCard(c)!.textContent).toContain(`Stopped at path ${k} of 300.`);
+    expect(jobCard(c)!.textContent).toContain('The machine may finish what is already in its buffer');
+    const input = c.querySelector<HTMLInputElement>('[data-testid="plotter-job-resume-from"]')!;
+    expect(input.value).toBe(String(k));
+    expect(button(c, 'Resume from path')).toBeTruthy();
+
+    // The operator goes by the material: the machine's buffer may have run on.
+    setValue(input, String(k + 1));
+    click(button(c, 'Resume from path')!);
+    expect(onResume).toHaveBeenCalledWith(k + 1);
+  }, 15000);
+
+  it('a G-code job has no path count and no resume control — its paths are not cut lines', async () => {
+    fakeSerial(silentMachine());
+    const link = getSharedPlotterLink();
+    await link.open({ baud: 115200, flowControl: 'none' });
+    const c = mount(<PlotterJobProgress onTogglePause={() => {}} onStop={() => {}} onResume={() => undefined} />);
+    const abort = new AbortController();
+    let sending: Promise<void> = Promise.resolve();
+    act(() => {
+      const jobId = plotterJobMonitor.start({ total: bytes(GCODE), kind: 'job', format: 'gcode', unit: 'mm', cuts: [] });
+      sending = link.send(GCODE, { jobId, signal: abort.signal });
+    });
+    await pass(250);
+    expect(jobCard(c)!.textContent).not.toContain('sent');
+    act(() => { abort.abort(); });
+    await act(async () => { await sending.catch(() => undefined); });
+    await pass(150);
+    expect(jobPhase(c)).toBe('failed');
+    expect(jobCard(c)!.textContent).not.toContain('Stopped at path');
+    expect(c.querySelector('[data-testid="plotter-job-resume"]')).toBeNull();
   }, 15000);
 });

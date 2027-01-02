@@ -13,6 +13,7 @@ import { useSyncExternalStore } from 'react';
 import { getSharedPlotterLink, sleep, type LinkEvent, type LinkSendSource } from './plotterLink';
 import { estimateEtaSeconds, lastCompleteLine, watchCutCompletion, type WatchCutHandle } from './plotterDiag';
 import { parsePositionReply } from './hpglDebug';
+import { pathReached } from './plotterResume';
 
 /* ------------------------------------------------------------------ *
  * Job monitor
@@ -76,6 +77,10 @@ export interface PlotterJobSnapshot {
   /** Pen-down paths in the payload, and the 1-based one under the head when a position is known. */
   pathsTotal: number;
   pathIndex: number | null;
+  /** The 1-based path the TRANSFER has reached (from the bytes sent and where
+   *  each path's cut line begins) — what a machine that reports nothing can
+   *  say, and where a stopped job is resumed from. Null for G-code. */
+  pathSent: number | null;
   /** Last reported head position, operator units. `positionFrame` says from
    *  which origin. */
   position: { x: number; y: number } | null;
@@ -101,7 +106,7 @@ export interface PlotterJobSnapshot {
 
 const IDLE: PlotterJobSnapshot = {
   phase: 'idle', kind: 'job', format: 'hpgl', unit: 'mm', sent: 0, total: 0, startedAt: 0, endedAt: null,
-  etaSeconds: null, paused: false, pathsTotal: 0, pathIndex: null, position: null, positionFrame: null, execPct: null, error: null,
+  etaSeconds: null, paused: false, pathsTotal: 0, pathIndex: null, pathSent: null, position: null, positionFrame: null, execPct: null, error: null,
   alarm: null, alarmReason: null, estimatedSeconds: null, confirmedByOperator: false,
 };
 
@@ -116,6 +121,9 @@ const POSITION_QUERY_MS = 1200;
 let snapshot: PlotterJobSnapshot = IDLE;
 const listeners = new Set<(s: PlotterJobSnapshot) => void>();
 let jobCuts: ReadonlyArray<ReadonlyArray<JobPoint>> = [];
+/** Byte offset of each path's cut line in the payload (plotterResume); empty
+ *  for G-code, where no such line exists. */
+let jobPathOffsets: number[] = [];
 let watch: WatchCutHandle | null = null;
 let listening = false;
 let simTimer: number | null = null;
@@ -267,6 +275,7 @@ const reset = (): void => {
   stopWatching();
   clearTimer('dismiss');
   jobCuts = [];
+  jobPathOffsets = [];
   lastWco = null;
   publish({ ...IDLE });
 };
@@ -342,6 +351,14 @@ const beginCompletionWatch = (): void => {
   });
 };
 
+/** The path the transfer has reached by `sent` bytes (plotterResume);
+ *  null when the payload has no cut-line offsets (G-code) or none yet. */
+const reachedPath = (sent: number): number | null => {
+  if (jobPathOffsets.length === 0) return null;
+  const k = pathReached(jobPathOffsets, sent);
+  return k > 0 ? k : null;
+};
+
 /** Is this link event about THE job's transfer? Only its own `progress` /
  *  `done` may move the phase — see the note at the top of the file. */
 const isJobEvent = (ev: { jobId?: number; source?: LinkSendSource }): boolean => {
@@ -366,12 +383,20 @@ const listenToLink = (): void => {
     if (ev.type === 'progress') {
       if (snapshot.phase !== 'sending' || !isJobEvent(ev)) return; // not our job (a query, a jog, an init line…)
       const eta = estimateEtaSeconds(ev.sent, ev.total, Date.now() - snapshot.startedAt);
-      publish({ sent: ev.sent, total: ev.total, etaSeconds: eta && eta > 0 ? eta : null });
+      publish({
+        sent: ev.sent,
+        total: ev.total,
+        etaSeconds: eta && eta > 0 ? eta : null,
+        pathSent: reachedPath(ev.sent),
+      });
     } else if (ev.type === 'flow') {
       if (snapshot.phase === 'sending') publish({ paused: ev.paused });
     } else if (ev.type === 'done') {
       if (snapshot.phase !== 'sending' || !isJobEvent(ev)) return;
-      publish({ sent: ev.total, endedAt: Date.now(), etaSeconds: 0 });
+      // A stopped send is read at its LAST progress count — the done event
+      // carries the whole payload's size, not what went out before the stop.
+      const pathSent = ev.aborted ? snapshot.pathSent : reachedPath(ev.total);
+      publish({ sent: ev.total, endedAt: Date.now(), etaSeconds: 0, pathSent });
       // The link fills `error` with a "0.5 KB in 0.1 s" summary on SUCCESS and
       // throws at the sender on failure — so only `aborted` means "stopped"
       // here; a real failure comes back through `fail()` from the sender.
@@ -405,6 +430,10 @@ export const plotterJobMonitor = {
     unit: 'mm' | 'in';
     /** Pen-down paths of the payload in operator units (simulateMachineCode().cuts). */
     cuts: ReadonlyArray<ReadonlyArray<JobPoint>>;
+    /** Where each path's cut line begins in the payload, in bytes
+     *  (plotterResume.pathOffsets) — the "path k of n sent" read-out and
+     *  the resume point of a stopped job. */
+    pathOffsets?: ReadonlyArray<number>;
     /** Estimated machine time for the job (seconds) — the dialog's cut-time estimate. */
     estimatedSeconds?: number | null;
   }): number {
@@ -412,6 +441,7 @@ export const plotterJobMonitor = {
     stopWatching();
     clearTimer('dismiss');
     jobCuts = job.cuts;
+    jobPathOffsets = [...(job.pathOffsets ?? [])];
     lastWco = null;
     const id = ++jobSeq;
     jobId = id;
@@ -424,8 +454,11 @@ export const plotterJobMonitor = {
       format: job.format,
       unit: job.unit,
       total: job.total,
-      pathsTotal: job.cuts.length,
+      // The cut-line offsets count the same paths; a sender that passes
+      // only them still gets an honest "k of n".
+      pathsTotal: Math.max(job.cuts.length, jobPathOffsets.length),
       pathIndex: null,
+      pathSent: null,
       startedAt: Date.now(),
       estimatedSeconds: typeof estimated === 'number' && Number.isFinite(estimated) && estimated > 0 ? estimated : null,
     });

@@ -6,6 +6,37 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — the cutter main line against AIDCut (切割记录 · 指定段恢复切割 · 自动复制)
+- **Cut records** (*Cutting* tab → *Cut records (n)*): every send — a job or a
+  test cut — is kept on the computer with the bytes that went out: the open
+  document's name, the type, copies × rows, one piece's size, the path count,
+  the time, how it ended. Each record is one click from *Cut again*; one that
+  stopped part-way says *Stopped at path k of n*; records are deleted one by
+  one or cleared. The newest 20 stay under a byte budget (a job too long to
+  keep is listed without its bytes). *Cut again* on the footer now survives a
+  restart, and a record re-sends in the language it was written in — a DM-PL
+  job stays DM-PL whatever the dialog is set to today.
+- **Resume from a path** (`plotterResume.ts`): a stopped HP-GL / DM-PL job is
+  finished without cutting what is already cut. The job card after a stop and
+  every record offer *Resume from path k* — the payload with paths 1..k−1
+  left out, the header kept minus `IN;` (it resets the origin the job is
+  measured from) and the DM-PL header's `H` (it would make the parked head
+  the origin), the footer kept. *k* starts at the path the transfer had
+  reached, counted from the bytes sent; the machine's buffer may have run a
+  path or two further, so the operator goes by the material. G-code jobs are
+  not split (their paths are not cut lines).
+- **"path k of n sent"** on the job card while a transfer runs — for a machine
+  that reports nothing (most Chinese clones), from the bytes sent.
+- **Fill the material** (*Cutting* tab): with a material width told, the
+  copies and rows that fit it and the material length at the gaps set, at the
+  generator's own pitch — named in the note before it is applied.
+- **Page placement: the right and bottom edges** — the placement picture says
+  how far the design sits from the page's right and bottom edges (AIDCut's
+  右侧 / 底端) and draws the page's width when no material width is told.
+- **Positioning marks: the gap from the artwork** — two inputs next to the
+  mark size (*Job & output*) set how far the marks stand off the artwork,
+  sideways and up-and-down (0 = the L corners on its box, as before).
+
 ## [0.22.0] — 2027-01-01
 
 ### Added — a cutter that is honest about being connected, and a main line that starts where the blade is

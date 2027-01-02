@@ -50,9 +50,23 @@ function mmss(total: number): string {
  * counts down the estimated cut time, and lets the operator close the job
  * with "It finished" — and offers the last job again.
  */
-export function PlotterJobProgress({ onTogglePause, onStop, onCutAgain }: { onTogglePause: () => void; onStop: () => void; onCutAgain?: () => void }) {
+export function PlotterJobProgress({
+  onTogglePause, onStop, onCutAgain, onResume,
+}: {
+  onTogglePause: () => void;
+  onStop: () => void;
+  onCutAgain?: () => void;
+  /** Continue a job that stopped part-way from a path of the operator's choosing (plotterResume). */
+  onResume?: (path: number) => void;
+}) {
   const t = useT();
   const job = usePlotterJob();
+  // The resume input starts where the transfer stopped; the operator moves
+  // it by what is on the material (the machine's buffer may have gone on).
+  // An edit belongs to the job it was made in (`at` = that job's start): a
+  // new job starts from its own count, with no effect to reset it.
+  const [edit, setEdit] = useState<{ at: number; path: number } | null>(null);
+  const resumeFrom = edit && edit.at === job.startedAt ? edit.path : (job.pathSent ?? 1);
   const ticking = job.phase === 'sending' || job.phase === 'sent' || job.phase === 'busy' || job.phase === 'unwatched';
   const now = useJobClock(ticking);
   if (job.phase === 'idle') return null;
@@ -65,7 +79,14 @@ export function PlotterJobProgress({ onTogglePause, onStop, onCutAgain }: { onTo
   const where = job.position
     ? ` · X ${job.position.x.toFixed(1)} Y ${job.position.y.toFixed(1)} ${job.unit}`
     : '';
-  const paths = job.pathsTotal > 0 ? ` · ${job.pathIndex ?? '–'}/${job.pathsTotal} ${t('paths')}` : '';
+  // "path k of n": from the head's reported position when the machine
+  // gives one, else from the bytes sent — most Chinese clones report
+  // nothing, and the transfer count is the only k there is.
+  const paths = job.pathIndex !== null && job.pathsTotal > 0
+    ? ` · ${job.pathIndex}/${job.pathsTotal} ${t('paths')}`
+    : job.pathIndex === null && job.pathSent !== null
+      ? ` · ${t('path {k} of {n} sent').replace('{k}', String(job.pathSent)).replace('{n}', String(job.pathsTotal))}`
+      : '';
   let head: string;
   let detail = '';
   if (job.phase === 'sending') {
@@ -86,7 +107,11 @@ export function PlotterJobProgress({ onTogglePause, onStop, onCutAgain }: { onTo
     detail = job.alarmReason ?? '';
   } else {
     head = job.error === 'aborted' ? t('Stopped — blade raised') : `${t('Send failed')}${job.error ? `: ${job.error}` : ''}`;
-    if (job.error === 'aborted') detail = t('The machine may finish what is already in its buffer; Pause / Stop on the panel halts it at once.');
+    const buffer = job.error === 'aborted' ? t('The machine may finish what is already in its buffer; Pause / Stop on the panel halts it at once.') : '';
+    const stopped = job.pathSent !== null && job.pathsTotal > 1
+      ? t('Stopped at path {k} of {n}.').replace('{k}', String(job.pathSent)).replace('{n}', String(job.pathsTotal))
+      : '';
+    detail = [stopped, buffer].filter(Boolean).join(' ');
   }
   const failed = job.phase === 'failed' || job.phase === 'alarm';
   // The machine still holds the job (transfer over, nothing reported yet).
@@ -129,6 +154,29 @@ export function PlotterJobProgress({ onTogglePause, onStop, onCutAgain }: { onTo
           >
             {t('It finished')}
           </button>
+        )}
+        {job.phase === 'failed' && job.pathSent !== null && job.pathsTotal > 1 && onResume && (
+          <span className="flex shrink-0 items-center gap-1" data-testid="plotter-job-resume">
+            <input
+              type="number"
+              min={1}
+              max={job.pathsTotal}
+              className="input-num w-12! py-0.5! text-[11px]! text-center"
+              value={resumeFrom}
+              onChange={(e) => setEdit({ at: job.startedAt, path: Math.max(1, Math.min(job.pathsTotal, Math.round(+e.target.value) || 1)) })}
+              aria-label={t('Resume from path')}
+              title={t('Go by what is on the material: the machine may have cut a path or two past the count.')}
+              data-testid="plotter-job-resume-from"
+            />
+            <button
+              type="button"
+              className="btn-primary py-1! px-2! text-[11px]! shrink-0"
+              onClick={() => onResume(resumeFrom)}
+              data-testid="plotter-job-resume-send"
+            >
+              {t('Resume from path')}
+            </button>
+          </span>
         )}
         {job.phase === 'done' && onCutAgain && (
           <button

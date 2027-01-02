@@ -300,3 +300,30 @@ export function previewGeometry(preview: CanvasCutPreviewSettings & Pick<CanvasC
     toMachineY: toY,
   };
 }
+
+/**
+ * Copies across and rows along the feed that fit a known material width and
+ * length — AIDCut's 自动复制, here as the "Fill the material" button. The
+ * array counts at the generator's own pitch (the job's far edge plus the
+ * gap, as replicateJob lays it out), so a page-placed job — which starts
+ * some way into the sheet — counts from where it sits. A limit that is not
+ * known, or that the first piece already overruns, leaves its count at 1.
+ */
+export function fitArray(
+  job: { x1: number; y1: number },
+  gapX: number,
+  gapY: number,
+  materialWidthMm: number | null,
+  materialLengthMm: number | null,
+  max = 50,
+): { copies: number; rows: number } {
+  const fit = (far: number, gap: number, limit: number | null): number => {
+    if (limit === null || !(limit >= far)) return 1;
+    const pitch = far + Math.max(0, gap);
+    return pitch > 0 ? Math.max(1, Math.min(max, 1 + Math.floor((limit - far) / pitch + 1e-6))) : 1;
+  };
+  return {
+    copies: fit(job.x1, gapX, materialWidthMm !== null && materialWidthMm > 0 ? materialWidthMm : null),
+    rows: fit(job.y1, gapY, materialLengthMm !== null && materialLengthMm > 0 ? materialLengthMm : null),
+  };
+}

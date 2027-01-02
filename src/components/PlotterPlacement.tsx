@@ -37,6 +37,11 @@ export interface PlotterPlacementProps {
   /** Rows along the feed direction and the gap between them (mm); one row unless told. */
   rows?: number;
   rowGapMm?: number;
+  /** The page's size (mm) for 'page' placement: the picture is then drawn
+   *  to its width and says how far the design sits from its right and
+   *  bottom edges — the two numbers AIDCut shows as 右侧 / 底端. */
+  pageWidthMm?: number;
+  pageHeightMm?: number;
   className?: string;
 }
 
@@ -51,7 +56,7 @@ const SHEET_PAST_JOB = { fraction: 0.35, mm: 16 };
 const LONG_ARRAY_MM = 2000;
 
 export function PlotterPlacement({
-  paths, originBottomLeft, mirror, materialLengthMm, materialWidthMm, placement, copies, copyGapMm, rows = 1, rowGapMm, className,
+  paths, originBottomLeft, mirror, materialLengthMm, materialWidthMm, placement, copies, copyGapMm, rows = 1, rowGapMm, pageWidthMm, pageHeightMm, className,
 }: PlotterPlacementProps) {
   const t = useT();
   const geo = useMemo(() => previewGeometry({
@@ -103,7 +108,15 @@ export function PlotterPlacement({
   // the job's far edge (a page-placed job sits some way into the sheet),
   // then a cut-off edge that says "it goes on". Its width fills the picture
   // unless a known material is narrower than that.
-  const matW = materialWidthMm !== null && materialWidthMm > 0 ? materialWidthMm : null;
+  // Page placement without a told material width: the sheet is the page.
+  const matW = materialWidthMm !== null && materialWidthMm > 0
+    ? materialWidthMm
+    : placement === 'page' && pageWidthMm !== undefined && pageWidthMm > 0 ? pageWidthMm : null;
+  // How far the design sits from the page's right and bottom edges (document
+  // mm; the design as drawn, whatever the machine does with the sheet).
+  const edges = placement === 'page' && pageWidthMm !== undefined && pageHeightMm !== undefined && pageWidthMm > 0 && pageHeightMm > 0 && geo.bboxMm
+    ? { right: Math.max(0, pageWidthMm - geo.bboxMm.x1), bottom: Math.max(0, pageHeightMm - geo.bboxMm.y1) }
+    : null;
   const matH = materialLengthMm > 0 ? materialLengthMm : jobH;
   const shownH = Math.min(matH, Math.max(farY * (1 + SHEET_PAST_JOB.fraction) + SHEET_PAST_JOB.mm, 36));
   const cutH = matH > shownH + 0.5;
@@ -252,6 +265,11 @@ export function PlotterPlacement({
         {placement === 'job' && (
           <span className="text-ink" data-testid="plotter-placement-hint">
             {t('Park the blade where you want that corner, press Origin / Set on the machine’s panel, then Start cut.')}
+          </span>
+        )}
+        {edges && (
+          <span className="text-ink tabular-nums" data-testid="plotter-placement-edges">
+            {t('Right edge {r} mm · Bottom edge {b} mm').replace('{r}', String(Math.round(edges.right))).replace('{b}', String(Math.round(edges.bottom)))}
           </span>
         )}
         {mirror && <span className="text-warning">{t('Mirrored: the machine cuts a left-right flipped copy.')}</span>}

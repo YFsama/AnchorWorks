@@ -54,11 +54,22 @@ function fallbackBounds(): Bounds {
   return { x: 0, y: 0, w: 297, h: 210 };
 }
 
-export function addPlotterRegistrationMarks(t: T, style: RegMarkStyle = 'L', armLength = 10, inset = 5) {
+/** `gapX` / `gapY` (mm, 0 = the pre-0.23 behaviour): how far the marks
+ *  stand off the artwork sideways / up-and-down — AIDCut's 水平 / 垂直
+ *  偏移值. The bounds grow by the gap and the inset stays, so every mark
+ *  moves out by exactly that much: an L's corner lands that far outside the
+ *  artwork's box, arms pointing at it; a square / circle / cross the same. */
+export function addPlotterRegistrationMarks(t: T, style: RegMarkStyle = 'L', armLength = 10, inset = 5, gapX = 0, gapY = 0) {
   const editor = useEditor.getState();
   const bounds = boundsFromCutPaths(5) ?? fallbackBounds();
+  const grown: Bounds = {
+    x: bounds.x - gapX,
+    y: bounds.y - gapY,
+    w: bounds.w + gapX * 2,
+    h: bounds.h + gapY * 2,
+  };
   editor.clearCutPaths('regmark');
-  editor.addCutPaths(generateRegMarks({ bounds, armLength, inset, style }));
+  editor.addCutPaths(generateRegMarks({ bounds: grown, armLength, inset, style }));
   const styleLabel = style === 'L' ? t('L corner') : style === 'cross' ? t('cross') : style === 'square' ? t('square') : t('circle');
   toast.success(`${t('4-corner registration marks added.')} ${bounds.w.toFixed(0)}×${bounds.h.toFixed(0)} mm · ${styleLabel} ${armLength} mm`, { title: t('Reg marks') });
 }
