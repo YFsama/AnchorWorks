@@ -6,6 +6,8 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.25.0] — 2027-01-03
+
 ### Added — print-cut package import (印切包)
 
 - **A design pipeline's print-cut package opens in one step** — the zip of
