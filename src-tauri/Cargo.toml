@@ -60,8 +60,11 @@ serialport = { version = "4", default-features = false }
 # Windows without swapping the driver to WinUSB: OpenPrinter + StartDoc
 # ("RAW") + WritePrinter sends arbitrary ESC sequences, ReadPrinter brings
 # status replies back. Target-gated so other platforms still build.
+# `wingdi` adds the DEVMODE / DeviceCapabilities side of paper trays
+# (printer_trays.rs); `winreg` the registry reads that give a WSD port its
+# printer's address (printers.rs).
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["winspool", "winerror"] }
+winapi = { version = "0.3", features = ["winspool", "winerror", "wingdi", "winreg"] }
 
 [features]
 # This feature is used for production builds or when a dev server is not

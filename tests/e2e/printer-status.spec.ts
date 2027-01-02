@@ -23,6 +23,8 @@ import { test, expect, toolsToolbar, type Locator, type Page } from './fixtures'
 //   ⑦ several printers: the chip and the dialog's strip list every queue; a
 //      click moves the focus (here and in the dialog), each queue keeps its
 //      own scenario and reading.
+//   ⑧ the virtual laser (a Konica Minolta bizhub): toner and tray cards
+//      instead of ink, a trouble code on the panel diagnosed and looked up.
 //
 // Console policy: no page errors.
 
@@ -281,8 +283,9 @@ test('⑤ the Print debug tab lists the environment, test pages, a passing self-
   const steps = debug.locator('[data-printer-selftest-steps] li');
   await expect(steps.first()).toBeVisible({ timeout: 15_000 });
   // Runtime, Printer, Queue list, Queue flags, Bidirectional support, Raw
-  // channel, Status query, Queue, Test page — none fails on the simulator.
-  await expect(steps).toHaveCount(9, { timeout: 15_000 });
+  // channel, Status query, Queue, Paper trays (driver), Test page — none
+  // fails on the simulator.
+  await expect(steps).toHaveCount(10, { timeout: 15_000 });
   await expect(debug.locator('[data-printer-selftest-steps] [data-step-status="fail"]')).toHaveCount(0);
   await expect(debug.locator('[data-printer-selftest-steps]')).toContainText('Raw channel (@EJL ID probe)');
   await expect(debug.locator('[data-printer-selftest-steps]')).toContainText('MFG:EPSON');
@@ -354,12 +357,12 @@ test('⑦ several printers: the chip and the dialog strip list every queue, a cl
   const chip = page.locator('[data-printer-chip]');
   await expect(chip).toBeVisible({ timeout: 15_000 });
 
-  // Both virtual queues are watched: the first one is the focus, the other one is counted.
+  // Every virtual queue is watched: the first one is the focus, the other two are counted.
   await expect(chip).toHaveAttribute('data-printer-chip', 'ok');
-  await expect(chip.locator('[data-printer-others]')).toHaveText('+1');
+  await expect(chip.locator('[data-printer-others]')).toHaveText('+2');
   await chip.locator('button').first().click();
   const popover = page.locator('[data-printer-popover]');
-  await expect(popover.locator('[data-printer-option]')).toHaveCount(2);
+  await expect(popover.locator('[data-printer-option]')).toHaveCount(3);
   const second = popover.locator('[data-printer-option="virtual:printer-2"]');
   await expect(second).toContainText('Virtual printer 2 (demo)');
   await expect(second).toContainText('Idle');
@@ -374,7 +377,7 @@ test('⑦ several printers: the chip and the dialog strip list every queue, a cl
   await expect(dialog.locator('[data-printer-picker]')).toHaveValue('virtual:printer-2');
   const strip = dialog.locator('[data-printer-strip]');
   await expect(strip).toBeVisible();
-  await expect(strip.locator('[data-printer-card]')).toHaveCount(2);
+  await expect(strip.locator('[data-printer-card]')).toHaveCount(3);
   await expect(strip.locator('[data-printer-card="virtual:printer-2"]')).toHaveAttribute('aria-checked', 'true');
   await expect(dialog.locator('[data-printer-health]')).toHaveAttribute('data-printer-health', 'warn', { timeout: 10_000 });
   await expect(dialog.locator('[data-printer-scenario]')).toHaveValue('ink-low');
@@ -396,5 +399,66 @@ test('⑦ several printers: the chip and the dialog strip list every queue, a cl
   await expect(chip).toContainText('Virtual printer (demo)');
   await expect(chip).toHaveAttribute('data-printer-chip', 'warn');
   await expect(chip.locator('[data-printer-alerts]')).toHaveText('1');
+  expect(errors).toEqual([]);
+});
+
+test('⑧ the virtual laser: toner and trays instead of ink, a Konica Minolta trouble code diagnosed and looked up', async ({ page }) => {
+  await watchErrors(page);
+  await boot(page);
+  const dialog = await openViaMenu(page);
+  await dialog.locator('[data-printer-picker]').selectOption('virtual:laser');
+  const status = pane(dialog, 'status');
+
+  // A laser has no ink table: the supplies card carries the four toners, the
+  // waste box and the drum; the tray card the two cassettes and the bypass.
+  await expect(dialog.locator('[data-printer-health]')).toHaveAttribute('data-printer-health', 'ok', { timeout: 10_000 });
+  await expect(dialog.locator('[data-printer-picker]')).toHaveValue('virtual:laser');
+  await expect(dialog.locator('[data-printer-scenario]')).toHaveValue('healthy');
+  await expect(status.locator('[data-ink]')).toHaveCount(0);
+  await expect(status).toContainText('No ink table');
+  const supplies = status.locator('[data-printer-pane="supplies"]');
+  await expect(supplies.locator('[data-supply]')).toHaveCount(6);
+  await expect(supplies.locator('[data-supply="Toner Cartridge Cyan TN-322C"]')).toHaveAttribute('data-supply-level', '23');
+  await expect(supplies.locator('[data-supply="Waste Toner Box T-12"]')).toHaveAttribute('data-supply-kind', 'receptacle');
+  await expect(supplies).toContainText('Toner');
+  const trays = status.locator('[data-printer-pane="trays"]');
+  await expect(trays.locator('[data-tray]')).toHaveCount(3);
+  await expect(trays.locator('[data-tray="Tray 1"]')).toHaveAttribute('data-tray-level', '62');
+  await expect(trays.locator('[data-tray="Tray 1"]')).toHaveAttribute('data-tray-media', 'A4');
+  await expect(trays.locator('[data-tray="Tray 2"]')).toContainText('500/500');
+  await expect(trays).toContainText('Bypass tray');
+  await expect(status).toContainText('184,223');
+
+  // The panel shows a trouble code: the diagnosis names it and the entry's
+  // procedure is one click away on the Errors tab.
+  await pickScenario(dialog, 'Trouble code on the panel');
+  await expect(dialog.locator('[data-printer-health]')).toHaveAttribute('data-printer-health', 'error', { timeout: 10_000 });
+  await expect(dialog.locator('[data-printer-network]')).toHaveAttribute('data-printer-network', 'snmp');
+  await expect(status.locator('[data-issue-id="km-panel.trouble"]')).toContainText('C-0202');
+  await dialog.getByRole('tab', { name: 'Errors & fixes' }).click();
+  const errorsPane = pane(dialog, 'errors');
+  await expect(errorsPane.locator('[data-issue-id="km-panel.trouble"]')).toBeVisible();
+  await errorsPane.locator('[data-printer-lookup]').fill('C0202');
+  await expect(errorsPane).toContainText('Trouble C-0202: Tray 1 feeder up/down abnormality');
+  await expect(errorsPane).toContainText('Trouble Reset');
+  // A code the list does not carry still gets the generic procedure.
+  await errorsPane.locator('[data-printer-lookup]').fill('C-9999');
+  await expect(errorsPane).toContainText('Konica Minolta trouble code');
+
+  // Tray 2 empty and toner low read into the matching issues.
+  await pickScenario(dialog, 'Tray 2 out of paper');
+  await expect(errorsPane.locator('[data-issue-id="printer-mib.inputTrayEmpty"]')).toBeVisible();
+  await pickScenario(dialog, 'Toner low');
+  await expect(errorsPane.locator('[data-issue-id="printer-mib.lowToner"]')).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  const chip = page.locator('[data-printer-chip]');
+  // The chip's bars are the toner now, and the popover lists supplies and trays.
+  await expect(chip.locator('[data-printer-bars]')).toHaveAttribute('data-printer-bars', 'supplies', { timeout: 10_000 });
+  await chip.locator('button').first().click();
+  const popover = page.locator('[data-printer-popover]');
+  await expect(popover.locator('[data-supply]')).toHaveCount(6);
+  await expect(popover.locator('[data-tray]')).toHaveCount(3);
   expect(errors).toEqual([]);
 });

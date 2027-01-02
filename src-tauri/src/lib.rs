@@ -26,6 +26,9 @@ mod serial;
 mod epsonprint;
 mod printers;
 mod printer_status;
+mod printer_trays;
+mod snmp;
+mod ipp;
 
 /// Authoritative platform info — what runtime.ts's `getOS()` heuristic
 /// approximates from the User-Agent string when the app boots in a browser.
@@ -602,6 +605,11 @@ pub fn run() {
             printer_status::printer_spooler_cancel_job,
             printer_status::printer_spooler_clear_jobs,
             printer_status::printer_spooler_configure,
+            printer_trays::printer_trays_list,
+            printer_trays::printer_trays_set,
+            printer_trays::printer_trays_restore,
+            snmp::snmp_get,
+            ipp::ipp_get_printer_attributes,
             print_native,
         ])
         .run(tauri::generate_context!())

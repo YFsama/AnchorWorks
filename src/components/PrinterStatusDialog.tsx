@@ -23,7 +23,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   X, RefreshCw, Printer, Send, Trash2, AlertTriangle, FlaskConical, Recycle, Timer, HardDriveDownload, Save, Upload,
-  BarChart3, Droplets, Wrench, Bug, Search, Play, Download, ExternalLink, Power, CheckCircle2, XCircle, Info, ListChecks,
+  BarChart3, Droplets, Wrench, Bug, Search, Play, Download, ExternalLink, Power, CheckCircle2, XCircle, Info, ListChecks, Layers,
 } from 'lucide-react';
 import { useEditor } from '../store/editor';
 import { isTauri } from '../lib/runtime';
@@ -33,9 +33,10 @@ import { showConfirm } from '../lib/confirm';
 import { download } from '../lib/io';
 import { useEscapeClose } from '../lib/hooks/useEscapeClose';
 import { useFocusRestore } from '../lib/hooks/useFocusRestore';
-import { EPSON_MODELS } from '../lib/epsonModels';
+import { ensureEpsonModelDatabase, lookupEpsonModel } from '../lib/epsonModels';
+import { useEpsonModelNames } from '../lib/hooks/useEpsonModelNames';
 import {
-  buildD4Command, epsonResetWastePermanent, epsonResetWasteTemporary, epsonReadWaste, epsonReadStats,
+  buildD4Command, epsonBackupAddresses, epsonResetWastePermanent, epsonResetWasteTemporary, epsonReadWaste, epsonReadStats,
   epsonDumpEeprom, epsonRestoreBackup, makeEepromBackup, parseEepromBackup, guessEpsonModel, hostFromPortName,
   explainEpsonReply, epsonTransact, epsonVirtualTransact, EPSON_TEMPLATES, type EpsonTransport, type EpsonStatReading,
   type WasteReadResult,
@@ -53,8 +54,13 @@ import {
   consumePendingPrinterStatusTab, defaultFocusPrinter, getPrinterSnapshot, listStatusPrinters, loadPrinterStatusPrefs,
   pollAllSpoolerTier, pollPrinterStatus, readSpoolerJobs, readSpoolerStatus, rememberPrinterSnapshot, savePrinterStatusPrefs,
   setPrinterSnapshot, shellKind, subscribePrinterSnapshots,
-  type PrinterSnapshot, type PrinterStatusTab, type SpoolerJob, type SpoolerPrinterStatus, type StatusLogFn, type StatusPrinterList,
+  type PrinterSnapshot, type PrinterStatusTab, type SpoolerJob, type SpoolerPrinterStatus, type StatusLogFn, type StatusPrinterList, type StatusTransport,
 } from '../lib/printerStatus';
+import {
+  RECEPTACLE_HIGH_PERCENT, SUPPLY_COLORS, SUPPLY_LOW_PERCENT, SUPPLY_TYPE_LABEL, readNetworkStatus, trayLabel, type MibSupply, type MibTray,
+} from '../lib/printerMib';
+import { LASER_SIM_SCENARIOS, getLaserScenario, isVirtualLaser, setLaserScenario as applyLaserScenario, type LaserScenario } from '../lib/virtualLaser';
+import { listDriverTrays, setDriverTray, trayDisplayName, type TrayList } from '../lib/printerTrays';
 import { printerStatusLabelKey } from '../lib/systemPrinters';
 import {
   TEST_PAGE_KINDS, describePrintEnvironment, describeJobBits, describeSpoolerBits, isBlockingSpoolerBits, runPrintSelfTest,
@@ -96,14 +102,23 @@ export default function PrinterStatusDialog() {
   const [printers, setPrinters] = useState<SystemPrinter[]>([]);
   const [listError, setListError] = useState('');
   const [printer, setPrinter] = useState(prefs.printer ?? '');
-  const [transport, setTransport] = useState<EpsonTransport>(prefs.transport ?? 'bare');
+  // Auto (the default) tries every path: the vendor-neutral network reading
+  // first, then the Epson ones. A saved 'bare' from before is read as Auto.
+  const [transport, setTransport] = useState<StatusTransport>(
+    prefs.transport === 'd4' || prefs.transport === 'snmp' ? prefs.transport : 'auto',
+  );
   const [host, setHost] = useState(prefs.host ?? '');
+  // The Windows driver's trays of the picked queue — the default-tray select
+  // and the debug step read them (null off the desktop app).
+  // Keyed by queue: another printer's list never shows against this one.
+  const [driverTrays, setDriverTrays] = useState<{ printer: string; list: TrayList | null } | null>(null);
   const [model, setModel] = useState(prefs.model ?? '');
   const [serial, setSerial] = useState('');
   const [autoRefreshMs, setAutoRefreshMs] = useState(prefs.autoRefreshMs ?? 30_000);
   const [readWaste, setReadWaste] = useState(prefs.readWaste ?? false);
   // The simulator outlives the dialog: open on whatever scenario it is in.
   const [scenario, setScenario] = useState<PrinterSimScenario>(() => getVirtualPrinter(prefs.printer).scenario);
+  const [laserScenario, setLaserScenarioState] = useState<LaserScenario>(() => getLaserScenario());
   const [snapshot, setSnapshot] = useState<PrinterSnapshot | null>(() => getPrinterSnapshot());
   // Every queue's last reading feeds the strip under the picker; the shared
   // store tells this component when one of them changed.
@@ -124,9 +139,13 @@ export default function PrinterStatusDialog() {
   const logRef = useRef<HTMLDivElement>(null);
 
   const virtual = isVirtualPrinter(printer);
+  const laser = isVirtualLaser(printer);
   const selected = printers.find(p => p.name === printer) ?? null;
-  const modelEntry = useMemo(() => (model && EPSON_MODELS[model] ? EPSON_MODELS[model] : null), [model]);
-  const modelNames = useMemo(() => Object.keys(EPSON_MODELS).sort(), []);
+  // The reset tools speak Epson only: Auto means over the network when an
+  // address is known, the raw channel otherwise.
+  const toolTransport: EpsonTransport = virtual ? 'virtual' : transport === 'auto' ? (host.trim() ? 'snmp' : 'bare') : transport;
+  const modelEntry = lookupEpsonModel(model);
+  const modelNames = useEpsonModelNames();
   const isEpsonQueue = virtual || Boolean(selected?.isEpson);
 
   const push = (dir: LogEntry['dir'], text: string) => {
@@ -152,6 +171,14 @@ export default function PrinterStatusDialog() {
   }, [open, applyList]);
 
   useEffect(() => { savePrinterStatusPrefs({ printer, transport, host, model, autoRefreshMs, readWaste }); }, [printer, transport, host, model, autoRefreshMs, readWaste]);
+
+  // The driver's tray list follows the pick (Windows only; null elsewhere).
+  useEffect(() => {
+    if (!open || virtual) return;
+    let alive = true;
+    void listDriverTrays(printer).then((list) => { if (alive) setDriverTrays({ printer, list }); });
+    return () => { alive = false; };
+  }, [open, printer, virtual]);
 
   // The virtual printer's picker row is refreshed whenever its scenario changes.
   useEffect(() => {
@@ -244,14 +271,43 @@ export default function PrinterStatusDialog() {
     setSelfTest(null);
     if (!isVirtualPrinter(name)) {
       const row = printers.find(p => p.name === name);
-      if (row) {
-        const ip = hostFromPortName(row.port);
-        if (ip) setHost(ip);
-      }
-      setModel(row ? guessEpsonModel(row.name, '') ?? '' : '');
+      // The address Windows already knows for the queue — the WSD registry,
+      // a Standard TCP/IP port, the port name — seeds the address field.
+      const ip = row?.host ?? (row ? hostFromPortName(row.port) : null);
+      if (ip) setHost(ip);
+      setModel(row?.isEpson ? guessEpsonModel(row.name, '') ?? '' : '');
+    } else if (isVirtualLaser(name)) {
+      setModel('bizhub C360i');
     } else {
       setModel(VIRTUAL_PRINTER_MODEL);
       setScenario(getVirtualPrinter(name).scenario);
+    }
+  };
+
+  const loadLaserScenario = (id: LaserScenario) => {
+    if (!LASER_SIM_SCENARIOS.some(s => s.id === id)) return;
+    applyLaserScenario(id);
+    setLaserScenarioState(id);
+    setWaste(null);
+    setStats(null);
+    setSelfTest(null);
+    void poll(true);
+  };
+
+  /** Make a tray the queue's default for new jobs — the Windows printing
+   *  preference, written explicitly and kept (unlike the Print dialog's
+   *  one-print preselection, which restores it). */
+  const makeDefaultTray = async (source: number) => {
+    if (!printer) return;
+    setBusy(true);
+    try {
+      const set = await setDriverTray(printer, source);
+      toast.success(tf('Default paper tray set to {name}.', { name: set.name ?? String(source) }));
+      setDriverTrays({ printer, list: await listDriverTrays(printer) });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e), { title: t('Printer status') });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -275,7 +331,7 @@ export default function PrinterStatusDialog() {
     setBusy(true);
     setWaste(null);
     try {
-      const r = await epsonReadWaste(printer, modelEntry, { log: logFn, transport: virtual ? 'virtual' : transport, host: host.trim() || undefined });
+      const r = await epsonReadWaste(printer, modelEntry, { log: logFn, transport: toolTransport, host: host.trim() || undefined });
       setWaste(r);
       if (r.readings.every(x => x.percent === null)) push('info', t('No EEPROM answers — check the model choice; a wrong read key keeps the printer silent.'));
     } catch (e) {
@@ -295,7 +351,7 @@ export default function PrinterStatusDialog() {
     })) return;
     setBusy(true);
     try {
-      const r = await epsonResetWasteTemporary(printer, s, { log: logFn, transport: virtual ? 'virtual' : transport, host: host.trim() || undefined });
+      const r = await epsonResetWasteTemporary(printer, s, { log: logFn, transport: toolTransport, host: host.trim() || undefined });
       push(r.ok ? 'info' : 'err', r.ok ? t('Temporary reset acknowledged (rw:OK).') : t('The printer denied the reset (NA) or stayed silent — wrong serial or unsupported firmware.'));
       if (r.ok) toast.success(t('Temporary reset acknowledged (rw:OK).'));
       await poll(true);
@@ -317,8 +373,9 @@ export default function PrinterStatusDialog() {
     if (!await showConfirm({ title: t('Factory reset'), danger: true, confirmLabel: t('Write to the EEPROM'), message: t('Really write to the EEPROM now?') })) return;
     setBusy(true);
     try {
-      const r = await epsonResetWastePermanent(printer, modelEntry, { log: logFn, transport: virtual ? 'virtual' : transport, host: host.trim() || undefined });
-      push(r.ok ? 'info' : 'err', `${t('Writes acknowledged')}: ${r.okCount}/${r.total}${r.naCount > 0 ? ` · NA ${r.naCount}` : ''}`);
+      const r = await epsonResetWastePermanent(printer, modelEntry, { log: logFn, transport: toolTransport, host: host.trim() || undefined });
+      const commitNote = r.commit.length ? ` · ${t('completion byte')}: ${r.commit.filter(c => c.verified).length}/${r.commit.length}` : '';
+      push(r.ok ? 'info' : 'err', `${t('Writes acknowledged')}: ${r.okCount}/${r.total}${r.naCount > 0 ? ` · NA ${r.naCount}` : ''}${commitNote}`);
       if (r.ok) toast.success(t('Waste counters reset. Read them back to verify.'));
       else push('err', t('Not every write was acknowledged — verify the model choice and try reading the counters.'));
       await poll(true);
@@ -334,10 +391,7 @@ export default function PrinterStatusDialog() {
     if (!await showConfirm({ title: t('Back up EEPROM'), confirmLabel: t('Read now'), message: t('Back up the EEPROM now? This only reads — nothing is modified.') })) return;
     setBusy(true);
     try {
-      const addrs = new Set<number>();
-      for (let a = 0; a <= 511; a++) addrs.add(a);
-      for (const a of modelEntry.serial ?? []) addrs.add(a);
-      const dump = await epsonDumpEeprom(printer, modelEntry, [...addrs], { transport: virtual ? 'virtual' : transport, log: logFn, host: host.trim() || undefined });
+      const dump = await epsonDumpEeprom(printer, modelEntry, epsonBackupAddresses(modelEntry), { transport: toolTransport, log: logFn, host: host.trim() || undefined });
       if (dump.answered === 0) { push('info', t('No EEPROM answers — check the model choice; a wrong read key keeps the printer silent.')); return; }
       const backup = makeEepromBackup(model, dump.values, serial.trim() || undefined);
       const stamp = new Date().toISOString().slice(0, 10);
@@ -354,6 +408,7 @@ export default function PrinterStatusDialog() {
   const onRestoreFile = async (file: File) => {
     if (!printer || !modelEntry) return;
     try {
+      await ensureEpsonModelDatabase();
       const backup = parseEepromBackup(await file.text());
       if (backup.model !== model) {
         toast.warn(`${t('The backup is for model')} ${backup.model} — ${t('current selection')}: ${model}`, { title: t('Printer status') });
@@ -362,7 +417,7 @@ export default function PrinterStatusDialog() {
       const n = Object.keys(backup.values).length;
       if (!await showConfirm({ title: t('Restore backup'), danger: true, confirmLabel: t('Write'), message: `${t('Restore writes')} ${n} ${t('EEPROM bytes from the backup. Continue?')} (${backup.savedAt})` })) return;
       setBusy(true);
-      const r = await epsonRestoreBackup(printer, modelEntry, backup, { transport: virtual ? 'virtual' : transport, log: logFn, host: host.trim() || undefined });
+      const r = await epsonRestoreBackup(printer, modelEntry, backup, { transport: toolTransport, log: logFn, host: host.trim() || undefined });
       push(r.ok ? 'info' : 'err', `${t('Writes acknowledged')}: ${r.okCount}/${r.total}${r.naCount > 0 ? ` · NA ${r.naCount}` : ''}`);
     } catch (e) {
       push('err', (e as Error).message);
@@ -376,7 +431,7 @@ export default function PrinterStatusDialog() {
     setBusy(true);
     setStats(null);
     try {
-      setStats(await epsonReadStats(printer, modelEntry, { log: logFn, transport: virtual ? 'virtual' : transport, host: host.trim() || undefined }));
+      setStats(await epsonReadStats(printer, modelEntry, { log: logFn, transport: toolTransport, host: host.trim() || undefined }));
     } catch (e) {
       push('err', (e as Error).message);
     } finally {
@@ -438,11 +493,14 @@ export default function PrinterStatusDialog() {
     try {
       const list = await listStatusPrinters();
       const steps = await runPrintSelfTest({
-        printer, virtual, transport: virtual ? 'virtual' : transport, host: host.trim() || undefined, shell,
+        printer, virtual, transport: toolTransport, host: host.trim() || snapshot?.host || undefined, shell,
+        isEpson: virtual ? !laser : Boolean(selected?.isEpson),
         listPrinters: async () => list,
         spoolerStatus: (p) => readSpoolerStatus(p),
         spoolerJobs: (p) => readSpoolerJobs(p),
         rawTransact: (p, hex, ms) => (isVirtualPrinter(p) ? epsonVirtualTransact(hex, 20, p) : epsonTransact(p, hex, ms)),
+        networkRead: async (h) => (await readNetworkStatus(h, { log: logFn }).catch(() => null))?.status ?? null,
+        driverTrays: (p) => listDriverTrays(p),
       });
       setSelfTest(steps);
       for (const s of steps) push(s.status === 'fail' ? 'err' : 'info', `[${s.status}] ${t(s.label)}${s.ms !== undefined ? ` (${s.ms} ms)` : ''} — ${s.detail}`);
@@ -507,6 +565,16 @@ export default function PrinterStatusDialog() {
   );
   const issues = snapshot?.issues ?? [];
   const actionable = issues.filter(i => i.tools?.length && i.severity !== 'info');
+  // What the network tier reported, the address it used, and how it got there.
+  const mib = snapshot?.mib ?? null;
+  const snapshotHost = snapshot?.host ?? '';
+  const supplies: MibSupply[] = mib?.supplies ?? [];
+  const trays: MibTray[] = mib?.trays ?? [];
+  const shownTrays = !virtual && driverTrays?.printer === printer ? driverTrays.list : null;
+  const viaLabel = snapshot?.network === 'ipp' ? 'IPP' : snapshot?.network === 'snmp' ? 'SNMP' : null;
+  const hostSourceLabel = snapshot?.hostSource === 'wsd' ? t('WSD device registry')
+    : snapshot?.hostSource === 'tcpip-port' ? t('TCP/IP port')
+    : snapshot?.hostSource === 'name' || snapshot?.hostSource === 'port' ? t('port name') : '';
   const queueNeedsResume = spoolerView
     ? isBlockingSpoolerBits(spoolerView.status, spoolerView.attributes) && (
       (spoolerView.status & PRINTER_STATUS_BITS.PAUSED) !== 0 || (spoolerView.status & PRINTER_STATUS_BITS.OFFLINE) !== 0
@@ -570,6 +638,65 @@ export default function PrinterStatusDialog() {
     </span>
   );
 
+  // A toner / drum / waste-box row: the bar is the level the printer
+  // reports; a receptacle (waste toner box) fills where a consumable empties.
+  const SupplyRow = ({ supply }: { supply: MibSupply }) => {
+    const pct = supply.percent;
+    const color = SUPPLY_COLORS[supply.color];
+    const empty = !supply.receptacle && pct === 0;
+    const full = supply.receptacle && pct !== null && pct >= 100;
+    const low = pct !== null && (supply.receptacle ? pct >= RECEPTACLE_HIGH_PERCENT : pct <= SUPPLY_LOW_PERCENT);
+    const word = full ? t('full') : empty ? t('empty') : low ? (supply.receptacle ? t('nearly full') : t('low')) : null;
+    const tone = full || empty ? 'text-danger' : low ? 'text-warn' : '';
+    return (
+      <div className="flex items-center gap-2" data-supply={supply.name} data-supply-level={pct ?? 'unknown'} data-supply-kind={supply.receptacle ? 'receptacle' : 'consumable'}>
+        <span className="inline-block h-2.5 w-2.5 rounded-sm shrink-0" style={{ background: color }} aria-hidden="true" />
+        <span className="w-28 shrink-0 truncate text-muted" title={`${supply.name} · ${t(SUPPLY_TYPE_LABEL[supply.type])}`}>{supply.name}</span>
+        <Bar value={pct ?? 0} color={tone === 'text-danger' ? 'var(--color-danger)' : tone === 'text-warn' ? 'var(--color-warn)' : color} />
+        <span className={`w-20 shrink-0 text-right tabular-nums font-medium ${tone}`}>
+          {pct === null ? '—' : `${Math.round(pct)}%`}{word ? <span className="ml-1 font-normal text-muted">{word}</span> : null}
+        </span>
+      </div>
+    );
+  };
+
+  // A paper tray as the printer reports it: media, level, state word.
+  const TrayRow = ({ tray, default: isDefault }: { tray: MibTray; default: boolean }) => {
+    const empty = tray.level === 0 || tray.percent === 0;
+    const fault = tray.status.critical || tray.status.nonCritical;
+    const lowPaper = tray.percent !== null && tray.percent <= 20 && !empty;
+    const state = tray.status.offline ? t('Offline')
+      : empty ? t('Out of paper')
+      : tray.status.critical ? t('Needs attention')
+      : fault || lowPaper ? t('Paper low')
+      : tray.status.available ? t('Ready') : t('Not reported');
+    const quiet = tray.status.offline || state === t('Not reported');
+    const tone = quiet ? 'text-muted' : empty || tray.status.critical ? 'text-danger' : fault || lowPaper ? 'text-warn' : 'text-success';
+    return (
+      <div className="flex items-center gap-2 px-2 py-1 text-[10px]" data-tray={tray.name} data-tray-level={tray.percent ?? 'unknown'} data-tray-media={tray.media ?? ''}>
+        <span className="w-24 shrink-0 truncate text-ink">
+          {trayLabel(tray.name, tf)}
+          {isDefault && <span className="ml-1 rounded bg-panel2 px-1 text-[9px] text-muted">{t('default')}</span>}
+        </span>
+        <span className="w-24 shrink-0 truncate text-muted" title={tray.dimsMm ? `${tray.dimsMm[0]} × ${tray.dimsMm[1]} mm` : undefined}>{tray.media ? t(tray.media) : '—'}</span>
+        {tray.percent !== null ? (
+          <>
+            <Bar value={tray.percent} color="var(--color-success)" />
+            <span className="w-14 shrink-0 text-right tabular-nums">
+              {tray.capacityUnit === 'sheets' && tray.level !== null && tray.level >= 0 && tray.capacity !== null ? `${tray.level}/${tray.capacity}` : `${Math.round(tray.percent)}%`}
+            </span>
+          </>
+        ) : (
+          <>
+            <Bar value={empty ? 0 : 100} color="var(--color-border)" />
+            <span className="w-14 shrink-0 text-right text-muted">{empty ? '0%' : tray.level === -3 ? t('paper present') : '—'}</span>
+          </>
+        )}
+        <span className={`w-24 shrink-0 text-right ${tone}`}>{state}</span>
+      </div>
+    );
+  };
+
   return (
     <div
       className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50"
@@ -596,18 +723,29 @@ export default function PrinterStatusDialog() {
             {virtualRows.length === 0 && !native && <option value="">{t('No printers found')}</option>}
           </select>
           {virtual ? (
-            <select className="input w-56" value={scenario} onChange={e => loadScenario(e.target.value as PrinterSimScenario)} aria-label={t('Scenario')} data-printer-scenario>
-              {PRINTER_SIM_SCENARIOS.map(s => <option key={s.id} value={s.id}>{t(s.label)}</option>)}
-            </select>
+            laser ? (
+              <select className="input w-56" value={laserScenario} onChange={e => loadLaserScenario(e.target.value as LaserScenario)} aria-label={t('Scenario')} data-printer-scenario>
+                {LASER_SIM_SCENARIOS.map(s => <option key={s.id} value={s.id}>{t(s.label)}</option>)}
+              </select>
+            ) : (
+              <select className="input w-56" value={scenario} onChange={e => loadScenario(e.target.value as PrinterSimScenario)} aria-label={t('Scenario')} data-printer-scenario>
+                {PRINTER_SIM_SCENARIOS.map(s => <option key={s.id} value={s.id}>{t(s.label)}</option>)}
+              </select>
+            )
           ) : (
             <>
-              <select className="input w-36" value={transport} onChange={e => setTransport(e.target.value as EpsonTransport)} aria-label={t('Transport')}>
+              <select className="input w-40" value={transport} onChange={e => setTransport(e.target.value as StatusTransport)} aria-label={t('Transport')} data-printer-transport>
+                <option value="auto">{t('Auto (try every path)')}</option>
                 <option value="bare">{t('Simple transport')}</option>
                 <option value="d4">{t('1284.4 handshake')}</option>
                 <option value="snmp">{t('SNMP network')}</option>
               </select>
-              {transport === 'snmp' && (
-                <input type="text" className="input font-mono w-36" value={host} onChange={e => setHost(e.target.value)} placeholder="192.168.1.50" aria-label={t('Printer IP address')} spellCheck={false} />
+              {transport !== 'd4' && transport !== 'bare' && (
+                <input
+                  type="text" className="input font-mono w-44" value={host} onChange={e => setHost(e.target.value)} placeholder={selected?.host ?? '192.168.1.50'}
+                  aria-label={t('Printer IP address')} spellCheck={false} data-printer-host
+                  title={selected?.host ? tf('Found via {source}', { source: selected.hostSource === 'wsd' ? t('WSD device registry') : selected.hostSource === 'tcpip-port' ? t('TCP/IP port') : t('port name') }) : t('The printer’s IP address or host name')}
+                />
               )}
             </>
           )}
@@ -637,11 +775,14 @@ export default function PrinterStatusDialog() {
                     <span className={`inline-block h-2 w-2 rounded-full ${HEALTH_DOT[row.health]}`} aria-hidden="true" />
                     <span className="max-w-44 truncate">{t(row.label)}</span>
                     <span className="text-muted">{t(printerStatusLabelKey(row.coarse ?? 'unknown'))}</span>
-                    {row.ink.length > 0 && (
+                    {(row.ink.length > 0 || row.supplies.length > 0) && (
                       <span className="flex items-end gap-px h-2.5" aria-hidden="true">
-                        {row.ink.slice(0, 6).map((ink, i) => (
-                          <span key={i} className="inline-block w-[3px] rounded-sm" style={{ height: `${Math.max(15, ink.level)}%`, background: inkColor(ink.color) }} />
-                        ))}
+                        {(row.ink.length > 0
+                          ? row.ink.map(ink => ({ color: ink.color, level: ink.level }))
+                          : row.supplies.filter(s => !s.receptacle).slice(0, 6).map(s => ({ color: s.color, level: s.percent ?? 0 })))
+                          .map((ink, i) => (
+                            <span key={i} className="inline-block w-[3px] rounded-sm" style={{ height: `${Math.max(15, ink.level)}%`, background: SUPPLY_COLORS[ink.color as keyof typeof SUPPLY_COLORS] ?? inkColor(ink.color) }} />
+                          ))}
                       </span>
                     )}
                     {row.alerts > 0 && (
@@ -693,13 +834,24 @@ export default function PrinterStatusDialog() {
                   {ageSec !== null && <span className="ml-auto text-[10px] text-muted tabular-nums">{tf('Updated {n}s ago', { n: String(ageSec) })}</span>}
                 </div>
                 {selected && !virtual && <div className="mt-1 text-[10px] text-muted truncate">{selected.driver} · {selected.port}</div>}
+                {snapshotHost && (!virtual || laser) && (
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[10px] text-muted" data-printer-network={snapshot?.network ?? 'none'}>
+                    <span>{t('Address')}: <span className="font-mono text-ink/80">{snapshotHost}</span>{hostSourceLabel ? ` · ${t('found via')} ${hostSourceLabel}` : ''}</span>
+                    {viaLabel && <span>· {tf('answered via {via}', { via: viaLabel })}{snapshot?.st2 && snapshot.answeredVia && snapshot.answeredVia !== 'snmp' ? ` + ${snapshot.answeredVia === 'd4' ? '1284.4' : t('Simple transport')}` : ''}</span>}
+                  </div>
+                )}
+                {snapshot?.probeError && !virtual && (
+                  <div className="mt-1 text-[10px] text-muted break-all" title={snapshot.probeError}>{t('Probes with no answer')}: {snapshot.probeError}</div>
+                )}
                 {virtual && <div className="mt-1 text-[10px] text-muted">{t('Virtual printer — nothing reaches a real queue. Switch the scenario to rehearse every diagnosis.')}</div>}
               </div>
 
               {/* Ink */}
               <section>
                 <div className="field-label mb-1 flex items-center gap-1"><Droplets size={11} aria-hidden="true" />{t('Ink levels')}</div>
-                {snapshot && snapshot.ink.length > 0 ? (
+                {snapshot && snapshot.ink.length === 0 && supplies.length > 0 ? (
+                  <div className="text-[10px] text-muted">{t('No ink table — this printer reports toner and other supplies instead (Supplies below).')}</div>
+                ) : snapshot && snapshot.ink.length > 0 ? (
                   <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
                     {snapshot.ink.map((ink, i) => (
                       <div key={`${ink.cartridge}-${i}`} className="flex items-center gap-2" data-ink={ink.cartridge} data-ink-level={ink.level}>
@@ -716,6 +868,57 @@ export default function PrinterStatusDialog() {
                   </div>
                 )}
               </section>
+
+              {/* Supplies — the vendor-neutral reading (toner, drum, waste box…) */}
+              {supplies.length > 0 && (
+                <section data-printer-pane="supplies">
+                  <div className="field-label mb-1 flex items-center gap-1"><Droplets size={11} aria-hidden="true" />{t('Supplies')}</div>
+                  <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+                    {supplies.map((supply, i) => (
+                      <SupplyRow key={`${supply.index}-${i}`} supply={supply} />
+                    ))}
+                  </div>
+                  <div className="mt-1 text-[10px] text-muted">
+                    {supplies.map(s => s.type).filter((v, i, a) => a.indexOf(v) === i).map(type => t(SUPPLY_TYPE_LABEL[type])).join(' · ')}
+                    {' · '}{viaLabel ? tf('via {via}', { via: viaLabel }) : t('network')}
+                  </div>
+                </section>
+              )}
+
+{/* Paper trays — what the printer reports, and what the Windows driver will offer */}
+              {(trays.length > 0 || (shownTrays && shownTrays.trays.length > 0)) && (
+                <section data-printer-pane="trays">
+                  <div className="field-label mb-1 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-1"><Layers size={11} aria-hidden="true" />{t('Paper trays')}</span>
+                    {shownTrays && shownTrays.trays.length > 0 && (
+                      <label className="flex items-center gap-1.5 text-[10px] font-normal text-muted">
+                        <span>{t('Default tray for new jobs')}</span>
+                        <select
+                          className="input py-0! text-[10px]! w-44" value={shownTrays.defaultSource === null ? '' : String(shownTrays.defaultSource)}
+                          onChange={e => { if (e.target.value !== '' && Number(e.target.value) !== shownTrays.defaultSource) void makeDefaultTray(Number(e.target.value)); }}
+                          aria-label={t('Default tray for new jobs')} data-printer-default-tray disabled={busy}
+                        >
+                          {shownTrays.defaultSource === null && <option value="">{t('Printer default')}</option>}
+                          {shownTrays.trays.map(tray => <option key={tray.source} value={String(tray.source)}>{t(trayDisplayName(tray))}</option>)}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                  {trays.length > 0 ? (
+                    <div className="divide-y divide-border rounded border border-border">
+                      {trays.map((tray, i) => <TrayRow key={`${tray.index}-${i}`} tray={tray} default={mib?.defaultTray === tray.index} />)}
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-muted">{t('No tray levels reported — the printer is not on the network or has no level sensors; the driver’s trays are in the list above.')}</div>
+                  )}
+                  {shownTrays && shownTrays.trays.length > 0 && (
+                    <div className="mt-1 text-[10px] text-muted">
+                      {t('Windows driver trays')}: {shownTrays.trays.map(tray => t(trayDisplayName(tray))).join(' · ')}
+                      {mib?.marginsMm ? ` · ${t('unprintable margin')} ≥ ${Math.min(...Object.values(mib.marginsMm)).toFixed(1)} mm` : ''}
+                    </div>
+                  )}
+                </section>
+              )}
 
               {/* Waste / box / pages */}
               <section className="grid grid-cols-2 gap-3">
@@ -753,16 +956,22 @@ export default function PrinterStatusDialog() {
                   {snapshot?.st2?.paperCount && (
                     <div className="mt-2 text-[10px] text-muted tabular-nums">{t('Pages')}: {snapshot.st2.paperCount.page} · {t('color')} {snapshot.st2.paperCount.color} · {t('mono')} {snapshot.st2.paperCount.mono}</div>
                   )}
+                  {mib?.pages !== null && mib?.pages !== undefined && (
+                    <div className="mt-2 text-[10px] text-muted tabular-nums">{t('Pages')}: {mib.pages.toLocaleString()}</div>
+                  )}
+                  {mib?.display && <div className="mt-1 text-[10px] text-ink/80 break-words">{t('Panel')}: {mib.display}</div>}
+                  {mib?.serial && <div className="mt-1 text-[10px] text-muted">{t('Serial number')}: <span className="font-mono">{mib.serial}</span></div>}
+                  {mib?.description && <div className="mt-1 text-[10px] text-muted break-words" title={mib.description}>{t('Device')}: {mib.description}</div>}
                 </div>
               </section>
 
               {/* Identity */}
               <section className="rounded border border-border bg-panel2 px-2 py-1.5 text-[10px]">
                 <div className="grid grid-cols-2 gap-x-4 gap-y-0.5">
-                  <Row k={t('Model')} v={model || '—'} />
+                  <Row k={t('Model')} v={mib?.model || model || '—'} />
                   <Row k={t('Serial number')} v={serial || snapshot?.serial || '—'} mono />
                   <Row k={t('Firmware')} v={snapshot?.firmware || '—'} mono />
-                  <Row k={t('Transport')} v={virtual ? t(virtualPrinterLabel(printer) ?? printer) : transport} />
+                  <Row k={t('Transport')} v={virtual ? t(virtualPrinterLabel(printer) ?? printer) : transport === 'auto' ? t('Auto (try every path)') : transport} />
                 </div>
                 {snapshot?.identity && <div className="mt-1 font-mono text-[9px] text-muted break-all">{snapshot.identity}</div>}
               </section>
@@ -792,10 +1001,10 @@ export default function PrinterStatusDialog() {
             <div role="tabpanel" aria-labelledby="printer-status-tab-errors" data-printer-pane="errors" className="space-y-3">
               <section>
                 <div className="field-label mb-1 flex items-center gap-1"><Search size={11} aria-hidden="true" />{t('Look up an error code')}</div>
-                <div className="text-[10px] text-muted mb-1.5">{t('Type what the printer panel shows — 0x97, E-01, 000031, or describe the lights. Codes vary by model: confirm with the manual.')}</div>
+                <div className="text-[10px] text-muted mb-1.5">{t('Type what the printer panel shows — 0x97, E-01, 000031, C-0202 (Konica Minolta), or describe the lights. Codes vary by model: confirm with the manual.')}</div>
                 <input
                   type="search" className="input font-mono" value={lookup} onChange={e => setLookup(e.target.value)}
-                  placeholder="0x97 · E-01 · 000031 · lights flashing" aria-label={t('Error code')} data-printer-lookup
+                  placeholder="0x97 · E-01 · 000031 · C-0202 · lights flashing" aria-label={t('Error code')} data-printer-lookup
                 />
                 {lookupResult?.entry && <EntryCard entry={lookupResult.entry} />}
                 {lookupResult && !lookupResult.entry && lookupResult.suggestions.length > 0 && (
@@ -847,7 +1056,7 @@ export default function PrinterStatusDialog() {
                   <input type="text" className="input font-mono flex-1 min-w-[180px]" value={serial} onChange={e => setSerial(e.target.value)} placeholder={t('Serial number (filled from the status block)')} aria-label={t('Serial number')} spellCheck={false} />
                 </div>
                 {modelEntry && (
-                  <div className="mt-1 text-[10px] text-muted tabular-nums">{t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]} · {t('main counter')} {modelEntry.mainWaste.oids.join(',')} ÷ {modelEntry.mainWaste.divider}</div>
+                  <div className="mt-1 text-[10px] text-muted tabular-nums">{t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]} · {t('main counter')} {modelEntry.mainWaste.oids.join(',')}{modelEntry.mainWaste.divider !== undefined ? ` ÷ ${modelEntry.mainWaste.divider}` : ` · ${t('scale unknown')}`}</div>
                 )}
                 <label className="mt-1.5 flex items-center gap-1 text-[10px] text-muted">
                   <input type="checkbox" checked={readWaste} onChange={e => setReadWaste(e.target.checked)} />
@@ -949,7 +1158,7 @@ export default function PrinterStatusDialog() {
                       </li>
                     ))}
                   </ol>
-                ) : <div className="text-[10px] text-muted">{t('Checks the runtime, transport, queue flags, bidirectional support, the raw channel and the status query.')}</div>}
+                ) : <div className="text-[10px] text-muted">{t('Checks the runtime, transport, queue flags, bidirectional support, the network address and status, the raw channel, the status query and the driver’s trays.')}</div>}
               </section>
 
               <section>

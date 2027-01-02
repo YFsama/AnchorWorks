@@ -37,6 +37,8 @@ import { buildD4Command, buildEjlIdRequest, parseEjlIdReply, parseSt2Status, toH
 import { isVirtualPrinter } from './printerSimulator';
 import { JOB_STATUS_BITS, PRINTER_ATTRIBUTE_BITS, PRINTER_STATUS_BITS, STUCK_JOB_MS } from './printerErrors';
 import type { ShellKind, SpoolerJob, SpoolerPrinterStatus, StatusPrinterList } from './printerStatus';
+import { ERROR_BIT_LABEL, type PrinterMibStatus } from './printerMib';
+import type { TrayList } from './printerTrays';
 
 /* ------------------------------------------------------------------ *
  * Windows flag names — one row per bit, for the "Windows view" card.
@@ -189,6 +191,11 @@ export interface PrintSelfTestDeps {
   spoolerJobs(printer: string): Promise<SpoolerJob[]>;
   /** One RAW send + read (spooler job on Windows, simulator for the virtual printer). */
   rawTransact(printer: string, hex: string, readMs: number): Promise<Uint8Array>;
+  isEpson?: boolean;
+  /** The vendor-neutral network reading (Printer-MIB over SNMP, or IPP). */
+  networkRead?(host: string): Promise<PrinterMibStatus | null>;
+  /** The driver's paper trays (Windows). */
+  driverTrays?(printer: string): Promise<TrayList | null>;
   now?: () => number;
 }
 
@@ -259,7 +266,34 @@ export async function runPrintSelfTest(deps: PrintSelfTestDeps): Promise<PrintDi
     });
   }
 
-  // Raw channel: @EJL ID probe
+  // Network: the address Windows knows, then the vendor-neutral reading.
+  if (!deps.virtual) {
+    if (deps.host) steps.push({ label: 'Network address', status: 'pass', detail: deps.host });
+    else steps.push({ label: 'Network address', status: 'info', detail: t('No address known — a USB queue, or Windows has not discovered it. Enter the IP next to the transport to query the printer over the network.') });
+    if (deps.host && deps.networkRead) {
+      const tn = now();
+      try {
+        const mib = await deps.networkRead(deps.host);
+        if (mib) {
+          const trouble = mib.errorBits.length > 0 || mib.alerts.some(a => a.severity === 'critical');
+          const bits = mib.errorBits.map(b => t(ERROR_BIT_LABEL[b as keyof typeof ERROR_BIT_LABEL] ?? b));
+          steps.push({
+            label: 'Network status (SNMP / IPP)', status: trouble ? 'fail' : 'pass', ms: now() - tn,
+            detail: `${tf('{trays} trays · {supplies} supplies · {alerts} alerts · via {via}', { trays: mib.trays.length, supplies: mib.supplies.length, alerts: mib.alerts.length, via: mib.source.toUpperCase() })}${bits.length ? ` · ${bits.join(', ')}` : ''}`,
+          });
+        } else {
+          steps.push({ label: 'Network status (SNMP / IPP)', status: 'info', ms: now() - tn, detail: t('No answer over SNMP or IPP — network status may be switched off on the printer, or the address is stale.') });
+        }
+      } catch (e) {
+        steps.push({ label: 'Network status (SNMP / IPP)', status: 'info', ms: now() - tn, detail: (e as Error).message });
+      }
+    }
+  }
+
+  // Raw channel: @EJL ID probe — Epson commands go to Epson queues only.
+  if (deps.isEpson === false) {
+    steps.push({ label: 'Raw channel (@EJL ID probe)', status: 'info', detail: t('Skipped — Epson commands are not sent to another brand.') });
+  } else {
   const t0 = now();
   try {
     const reply = await deps.rawTransact(deps.printer, buildEjlIdRequest(), 1200);
@@ -275,8 +309,12 @@ export async function runPrintSelfTest(deps: PrintSelfTestDeps): Promise<PrintDi
   } catch (e) {
     steps.push({ label: 'Raw channel (@EJL ID probe)', status: 'fail', ms: now() - t0, detail: (e as Error).message });
   }
+  }
 
   // Status query: ST2
+  if (deps.isEpson === false) {
+    steps.push({ label: 'Status query (ST2)', status: 'info', detail: t('Skipped — Epson commands are not sent to another brand.') });
+  } else {
   const t1 = now();
   try {
     const reply = await deps.rawTransact(deps.printer, buildD4Command('st', 1), 1500);
@@ -296,6 +334,19 @@ export async function runPrintSelfTest(deps: PrintSelfTestDeps): Promise<PrintDi
     }
   } catch (e) {
     steps.push({ label: 'Status query (ST2)', status: 'fail', ms: now() - t1, detail: (e as Error).message });
+  }
+  }
+
+  // Driver trays: what the Windows print dialog will offer
+  if (deps.driverTrays) {
+    try {
+      const trays = await deps.driverTrays(deps.printer);
+      if (trays === null) steps.push({ label: 'Paper trays (driver)', status: 'info', detail: t('Not readable in this shell — the Windows desktop build lists the driver’s trays.') });
+      else if (trays.trays.length === 0) steps.push({ label: 'Paper trays (driver)', status: 'info', detail: t('The driver lists no paper trays.') });
+      else steps.push({ label: 'Paper trays (driver)', status: 'pass', detail: tf(trays.trays.length === 1 ? '{n} tray · default {name}' : '{n} trays · default {name}', { n: trays.trays.length, name: trays.defaultName ?? '—' }) });
+    } catch (e) {
+      steps.push({ label: 'Paper trays (driver)', status: 'fail', detail: (e as Error).message });
+    }
   }
 
   // Queue sanity

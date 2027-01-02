@@ -140,10 +140,10 @@ describe('PrinterStatusDialog', () => {
     const c = await mount();
     await settle();
     const cards = () => Array.from(c.querySelectorAll<HTMLElement>('[data-printer-card]'));
-    // Both virtual queues, each with what was read of it: printer 1 live
-    // (protocol poll), printer 2 by the background peer read.
+    // Every virtual queue, each with what was read of it: printer 1 live
+    // (protocol poll), printer 2 by the background peer read, the laser untouched.
     expect(cards().map(el => [el.getAttribute('data-printer-card'), el.getAttribute('data-printer-card-health'), el.getAttribute('data-printer-card-alerts'), el.getAttribute('aria-checked')])).toEqual([
-      ['virtual:printer', 'ok', '0', 'true'], ['virtual:printer-2', 'warn', '1', 'false'],
+      ['virtual:printer', 'ok', '0', 'true'], ['virtual:printer-2', 'warn', '1', 'false'], ['virtual:laser', 'ok', '0', 'false'],
     ]);
     expect(cards()[1]!.textContent).toContain('Virtual printer 2 (demo)');
     expect(cards()[1]!.textContent).toContain('1');
@@ -152,7 +152,7 @@ describe('PrinterStatusDialog', () => {
     click(cards()[1]);
     await settle();
     expect(c.querySelector<HTMLSelectElement>('select[data-printer-picker]')!.value).toBe('virtual:printer-2');
-    expect(cards().map(el => el.getAttribute('aria-checked'))).toEqual(['false', 'true']);
+    expect(cards().map(el => el.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
     expect(c.querySelector('[data-printer-health]')!.getAttribute('data-printer-health')).toBe('warn');
     expect(c.querySelector('[data-ink="Black"]')!.getAttribute('data-ink-level')).toBe('14');
     expect(c.querySelector('[data-issue-id="epson-st2.ink-low"]')).not.toBeNull();
@@ -234,7 +234,9 @@ describe('PrinterStatusDialog', () => {
 
     await clickAsync(debug.querySelector('[data-printer-selftest]'), 400);
     const steps = Array.from(debug.querySelectorAll('[data-printer-selftest-steps] li'));
-    expect(steps).toHaveLength(9);
+    // Runtime … queue sanity, plus the driver-tray step (unreadable off the desktop app).
+    expect(steps).toHaveLength(10);
+    expect(steps.map((s) => s.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Paper trays (driver)')]));
     expect(steps.map((s) => s.textContent)).toEqual(expect.arrayContaining([expect.stringContaining('Raw channel'), expect.stringContaining('MFG:EPSON'), expect.stringContaining('Black 78%')]));
     expect(debug.querySelectorAll('[data-printer-selftest-steps] [data-step-status="fail"]')).toHaveLength(0);
     // The console log carries the traffic so far.

@@ -8,9 +8,19 @@ import {
   type PrinterSnapshot,
 } from '../printerStatus';
 import { getVirtualPrinter, resetVirtualPrinter, virtualPrinterRows, VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_MODEL } from '../printerSimulator';
+import { VIRTUAL_LASER_ID } from '../virtualLaser';
 import { PRINTER_STATUS_BITS, PRINTER_ATTRIBUTE_BITS } from '../printerErrors';
 
+/** Installed queues for the tests that need real printers; null = the real
+ *  enumeration (none under the test runner). */
+const installed = vi.hoisted(() => ({ rows: null as null | import('../systemPrinters').SystemPrinter[] }));
+vi.mock('../systemPrinters', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../systemPrinters')>();
+  return { ...actual, fetchSystemPrinters: async () => (installed.rows ? { printers: installed.rows, error: '' } : actual.fetchSystemPrinters()) };
+});
+
 beforeEach(() => {
+  installed.rows = null;
   resetVirtualPrinter();
   setPrinterSnapshot(null);
   localStorage.clear();
@@ -47,7 +57,7 @@ describe('pollPrinterStatus against the virtual printer', () => {
 
   it('reads the waste counters on request', async () => {
     const s = await pollPrinterStatus({ ...V, readWaste: true });
-    expect(s.waste!.map(w => [w.label, Math.round(w.percent!)])).toEqual([['Main waste pad', 21], ['Borderless waste', 12]]);
+    expect(s.waste!.map(w => [w.label, Math.round(w.percent!)])).toEqual([['Main waste pad', 21], ['Borderless waste', 12], ['Third waste counter', 0]]);
   });
 
   it.each([
@@ -100,7 +110,8 @@ describe('pollPrinterStatus against the virtual printer', () => {
 describe('spooler tier merge', () => {
   const base = (over: Partial<PrinterSnapshot> = {}): PrinterSnapshot => ({
     at: 1_000, printer: 'Q', printerLabel: 'Q', port: 'USB001', driver: 'drv', isEpson: true, virtual: false,
-    transport: 'bare', coarse: 'idle', spooler: { status: 0, attributes: 0 }, jobs: [], st2: null, identity: '',
+    transport: 'bare', vendor: 'epson', answeredVia: null, host: null, hostSource: null, mib: null, network: null, probeError: null,
+    coarse: 'idle', spooler: { status: 0, attributes: 0 }, jobs: [], st2: null, identity: '',
     firmware: '', model: '', serial: '', waste: null, ink: [], maintenanceBoxes: [], health: 'ok', issues: [],
     queried: true, gotReply: true, error: null, noPrinters: false, ...over,
   });
@@ -206,19 +217,35 @@ describe('several printers at once', () => {
 
   it('pollWatchedSpoolerTier reads the selected queue first, then every other one, off one list', async () => {
     const picked = await pollWatchedSpoolerTier(VIRTUAL_PRINTER_2_ID, 9);
-    expect(picked.list.printers.map(p => p.name)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
+    expect(picked.list.printers.map(p => p.name)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID, VIRTUAL_LASER_ID]);
     expect(picked.focus).toBe(VIRTUAL_PRINTER_2_ID);
-    expect(picked.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID]);
+    expect(picked.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, VIRTUAL_LASER_ID]);
     expect(picked.snapshots.every(s => s.at === 9 && !s.queried)).toBe(true);
     // Nothing selected: the default focus leads — here the demo printer, the only queue there is.
     const none = await pollWatchedSpoolerTier('', 9);
     expect(none.focus).toBe(VIRTUAL_PRINTER_ID);
-    expect(none.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
+    expect(none.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID, VIRTUAL_LASER_ID]);
     // A queue the list no longer has is still read, so its error is reported rather than hidden —
     // but it gives way to the default focus.
     const gone = await pollWatchedSpoolerTier('EPSON ET-2800 Series', 9);
     expect(gone.focus).toBe(VIRTUAL_PRINTER_ID);
-    expect(gone.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_ID, 'EPSON ET-2800 Series', VIRTUAL_PRINTER_2_ID]);
+    expect(gone.snapshots.map(s => s.printer)).toEqual([VIRTUAL_PRINTER_ID, 'EPSON ET-2800 Series', VIRTUAL_PRINTER_2_ID, VIRTUAL_LASER_ID]);
+  });
+
+  it('keeps the demo queues out of every list once a real printer is installed', async () => {
+    installed.rows = [
+      { name: 'HP LaserJet', port: 'USB001', driver: 'HP Universal', isDefault: false, isNetwork: false, status: 'idle', isEpson: false },
+      { name: 'Epson L3250 Series', port: 'USB002', driver: 'EPSON', isDefault: true, isNetwork: false, status: 'idle', isEpson: true },
+    ];
+    expect((await listStatusPrinters()).printers.map(p => p.name)).toEqual(['HP LaserJet', 'Epson L3250 Series']);
+    // A saved demo pick is neither listed nor polled; the default focus takes over.
+    const r = await pollWatchedSpoolerTier(VIRTUAL_PRINTER_ID, 11);
+    expect(r.focus).toBe('Epson L3250 Series');
+    expect(r.snapshots.map(s => s.printer)).toEqual(['Epson L3250 Series', 'HP LaserJet']);
+    expect(r.snapshots.every(s => s.at === 11)).toBe(true);
+    // The demo queues come back as soon as no real printer is left.
+    installed.rows = [];
+    expect((await listStatusPrinters()).printers.map(p => p.name)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID, VIRTUAL_LASER_ID]);
   });
 
   it('defaultFocusPrinter prefers paper queues, the Windows default among them', () => {
@@ -234,10 +261,10 @@ describe('several printers at once', () => {
     // PDF is the Windows default but prints to a file: the first paper queue wins.
     expect(defaultFocusPrinter({ printers: queues })).toBe('HP LaserJet');
     // A paper queue that is the default leads the other paper queues.
-    queues[5]!.isDefault = true;
+    queues[6]!.isDefault = true;
     expect(defaultFocusPrinter({ printers: queues })).toBe('Epson L3250');
     // Only document printers installed: the default one, else the first.
-    expect(defaultFocusPrinter({ printers: queues.slice(0, 4) })).toBe('Microsoft Print to PDF');
+    expect(defaultFocusPrinter({ printers: queues.slice(0, 5) })).toBe('Microsoft Print to PDF');
     // No printer at all: the demo queue.
     expect(defaultFocusPrinter({ printers: virtualPrinterRows() })).toBe(VIRTUAL_PRINTER_ID);
     expect(defaultFocusPrinter({ printers: [] })).toBe('');
@@ -260,19 +287,21 @@ describe('several printers at once', () => {
 
   it('builds one overview line per queue, from a reading where there is one and from the coarse word otherwise', async () => {
     const list = await listStatusPrinters();
-    expect(list.printers.map(p => p.name)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
+    expect(list.printers.map(p => p.name)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID, VIRTUAL_LASER_ID]);
     const first = await pollPrinterStatus(V);
     const rows = buildPrinterOverview(list, first.at + 5_000, (name) => (name === VIRTUAL_PRINTER_ID ? first : undefined));
     expect(rows.map(r => [r.printer, r.label, r.health, r.alerts, r.ink.length, r.ageMs])).toEqual([
       [VIRTUAL_PRINTER_ID, 'Virtual printer (demo)', 'ok', 0, 4, 5_000],
       [VIRTUAL_PRINTER_2_ID, 'Virtual printer 2 (demo)', 'ok', 0, 0, null],
+      [VIRTUAL_LASER_ID, 'Virtual laser printer (demo)', 'ok', 0, 0, null],
     ]);
     expect(rows[1]!.coarse).toBe('idle');
-    expect(rows.every(r => r.virtual && r.isEpson)).toBe(true);
+    expect(rows.every(r => r.virtual)).toBe(true);
+    expect(rows.map(r => r.isEpson)).toEqual([true, true, false]);
     // The compact cached copy is a valid source too (no coarse word of its own).
     const low = await pollPrinterStatus({ ...V, printer: VIRTUAL_PRINTER_2_ID });
     const fromCache = buildPrinterOverview(list, low.at + 1_000, (name) => (name === VIRTUAL_PRINTER_2_ID ? toCachedSnapshot(low) : undefined));
-    expect(fromCache.map(r => [r.health, r.alerts, r.coarse, r.ink.length, r.ageMs])).toEqual([['ok', 0, 'idle', 0, null], ['warn', 1, 'idle', 4, 1_000]]);
+    expect(fromCache.map(r => [r.health, r.alerts, r.coarse, r.ink.length, r.ageMs])).toEqual([['ok', 0, 'idle', 0, null], ['warn', 1, 'idle', 4, 1_000], ['ok', 0, 'idle', 0, null]]);
   });
 
   it('ranks health and reads it off a coarse word', () => {
@@ -341,6 +370,7 @@ describe('persistence', () => {
   it('toCachedSnapshot keeps at most eight issues', () => {
     const s: PrinterSnapshot = {
       at: 0, printer: 'Q', printerLabel: 'Q', port: '', driver: '', isEpson: true, virtual: false, transport: 'bare',
+      vendor: 'epson', answeredVia: null, host: null, hostSource: null, mib: null, network: null, probeError: null,
       coarse: null, spooler: null, jobs: null, st2: null, identity: '', firmware: '', model: '', serial: '', waste: null,
       ink: [], maintenanceBoxes: [], health: 'error', queried: false, gotReply: false, error: null, noPrinters: false,
       issues: Array.from({ length: 12 }, (_, i) => ({

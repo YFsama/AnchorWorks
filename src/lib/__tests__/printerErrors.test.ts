@@ -76,7 +76,7 @@ describe('knowledge base integrity', () => {
   });
 
   it('only ships codes with a named source', () => {
-    for (const e of ERROR_CODES) expect(['epson', 'community', 'microsoft', 'app'], e.id).toContain(e.source);
+    for (const e of ERROR_CODES) expect(['epson', 'community', 'microsoft', 'app', 'konica-minolta'], e.id).toContain(e.source);
   });
 });
 

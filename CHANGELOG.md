@@ -6,6 +6,177 @@ project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — any printer brand over the network (laser MFPs included)
+
+- **The network address of a queue is found on its own** (`printers.rs`:
+  `vendor`, `host`, `host_source` on every queue row). A WSD port carries
+  no IP in its name, which is why an `EPSON L18050` on a WSD port showed
+  “无应答 / no reply” with nothing to type into the address field: the port
+  name is now resolved through `HKLM\SYSTEM\CurrentControlSet\Control\Print\
+  Monitors\WSD Port\Ports` → `Printer UUID` →
+  `HKLM\SYSTEM\CurrentControlSet\Enum\SWD\DAFWSDProvider\urn:uuid:<uuid>`
+  → `LocationInformation`, a Standard TCP/IP port through its `HostName` /
+  `IPAddress`, and a port name that carries an address (`IP_192.168.1.50`,
+  `https://…:631/ipp/print`) out of the name. The vendor comes from the
+  driver / queue name (`vendor_of`). Live on this machine: the Epson on
+  `WSD-…` → `192.168.55.179`, the HP LaserJet → its IPv6 link-local address.
+- **Transport “Auto” is the default** (`printerStatus.ts`; a saved “simple
+  transport” from before reads as Auto). With an address the status poll
+  asks the vendor-neutral tier first — the Printer-MIB over SNMP, IPP when
+  SNMP stays silent — and then the Epson paths (1284.4 handshake, simple
+  transport); the Epson commands are never sent to another brand. A pinned
+  transport stays one path. `probeError` names the probes with no answer.
+- **An SNMP v1/v2c client** (`src-tauri/src/snmp.rs`, hand-rolled BER:
+  multi-varbind GET/GETNEXT, request-id matching, IPv6 link-local scopes)
+  and **an IPP Get-Printer-Attributes client** (`src-tauri/src/ipp.rs`, HTTP
+  1.1 over raw TCP 631, `attributes-natural-language` for HP, multi-valued
+  attributes, collections flattened to `name.member`, Content-Length /
+  chunked framing). `snmp_get` and `ipp_get_printer_attributes` commands.
+- **The Printer-MIB reading** (`src/lib/printerMib.ts`, RFC 3805 and the
+  RFC 1759 column layouts told apart for certain — the supplies probe
+  column is a class in one and a type in the other, column 5 settles it):
+  supplies (toner, waste toner, drum, developer… with percent and a
+  receptacle flag), input trays (media, dimensions, level / capacity in
+  sheets, sub-unit status), `hrPrinterDetectedErrorState` bits, the alert
+  table (where a bizhub puts its trouble code), the console display,
+  `prtMarkerLifeCount`, serial / model from `prtGeneralSerialNumber`,
+  `hrDeviceDescr` and the IEEE-1284 device ID. The IPP reading covers the
+  same shape: `marker-*`, `printer-input-tray` octet collections,
+  `media-col-ready` (sizes and unprintable margins), `printer-state-reasons`,
+  `printer-supply`, `printer-alert` / console descriptions.
+- **`snmpGetAll` tolerates every agent temperament**: v2c per-varbind
+  exceptions; a v1-flavoured agent (HP JetDirect among them) that rejects
+  the whole batch with `noSuchName at varbind N` — a table is then asked
+  column by column, and two rejections at consecutive rows end the column;
+  an agent that refuses v2c outright gets the list again as v1; a device
+  with no Printer-MIB is told apart from a silent one.
+- **Supplies and paper trays in the status tool**: a *Supplies* card
+  (consumables empty left-to-right, a waste receptacle fills) and a *Paper
+  trays* card (name, media, `level/capacity` in sheets or percent, Ready /
+  Paper low / Out of paper / Needs attention / Offline, the printer's own
+  default marked), next to the ink table — which a laser simply has not.
+  The health banner shows the address and where it came from
+  (“found via WSD device registry”, “answered via SNMP + 1284.4”), and the
+  lines with no answer. The strip cards and the chip draw toner bars when
+  there is no ink; the chip's popover carries supplies and trays.
+- **Konica Minolta trouble codes** (`src/lib/printerKmCodes.ts`): the
+  official i-Series list — about 110 codes (C-01xx / C-02xx paper feed and
+  trays, C-21xx–C-2Axx image formation and toner, C-3xxx fusing, C-4xxx /
+  C-5xxx motors, fans and controllers, C-6xxx document feeder and scanner,
+  C-A / C-B boards and memory), each with its cause and the hands-on
+  checks, over the shared Trouble Reset procedure (main switch off, on
+  while holding Utility / Counter → Trouble Reset). `C-0202`, `C0202`,
+  `CA051` and `Trouble C-0202` all normalise to the lookup; a well-formed
+  code the list does not carry gets the generic procedure under its own
+  code. A trouble code read over the network (alert text, panel display)
+  lands in the live diagnosis.
+- **Printer-MIB issues** (`printerMibCodes.ts`, `diagnose()`): the 15
+  detected-error bits plus supply low / empty, waste receptacle nearly
+  full / full, unit near its end, tray empty / fault / offline, critical
+  and warning alerts, “service requested”.
+- **A virtual laser printer** (`src/lib/virtualLaser.ts`): a third virtual
+  queue, `KONICA MINOLTA C360iSeriesPCL (virtual)` — four toners, a waste
+  toner box, a drum unit, Tray 1 / Tray 2 / Bypass, 184,223 pages — with
+  scenarios *toner low*, *Tray 2 out of paper*, *paper jam*, *trouble code
+  on the panel* (C-0202), *printing*, *offline*, so the supplies / tray
+  cards and the trouble-code path can be rehearsed with no laser on the
+  line.
+- **The print-debug self-test** gains the steps *Network address*,
+  *Network status (SNMP / IPP)* and *Paper trays (driver)*, and skips the
+  Epson RAW probes for a queue that is not an Epson.
+
+### Added — paper tray selection
+
+- **The driver's trays, read and written** (`src-tauri/src/printer_trays.rs`:
+  `printer_trays_list` / `_set` / `_restore`): `DeviceCapabilities`
+  DC_BINS / DC_BINNAMES, the per-user DEVMODE (`GetPrinter` / `SetPrinter`
+  level 9, `DocumentProperties` with DM_IN_BUFFER | DM_OUT_BUFFER — Windows
+  validates the paper source). `src/lib/printerTrays.ts` on top.
+- **The Print dialog has a Paper tray picker** for the picked printer's
+  queue (“Printer default” + what the driver lists). A picked tray is
+  written into the queue's per-user preference right before the print, so
+  the print dialog opens on it, and put back once the dialog has closed —
+  the print payload's new `onDone` hook (`printer.ts`) fires it, also when
+  the pipeline throws. A failed restore is reported, never swallowed; the
+  pick round-trips with the settings (`traySource`).
+- **The status tool's tray card** has *Default tray for new jobs*, which
+  changes the queue's own preference and keeps it.
+
+### Added — reset tools: the model database, 112 → 1,516 models
+
+- **The EEPROM model database is regenerated from two open databases**
+  (`scripts/gen-epson-models.mjs`, read as data only): the PRINTER_CONFIG
+  table of [epson_print_conf](https://github.com/Ircama/epson_print_conf)
+  (EUPL-1.2 — 118 names, `epsonModelsData.ts`, loaded at startup) and the
+  models that table lacks from [EWR](https://github.com/RxNaison/Epson-Waste-Reset)
+  (Apache-2.0 — 1,398 names with a 2-byte read key, a write key and reset
+  addresses, `epsonModelsEwr.ts`, its own chunk loaded on demand by
+  `ensureEpsonModelDatabase`, 18 KB gzipped). Where both know a model the
+  read key and the plain write key agree in 115 of 118 cases.
+- **The user's printers are in it.** `EPSON L3250 Series` → L3250 (base
+  table: upstream now lists L3250/3251/3253/3255 with ET-2812 — read key
+  74/54, "Maribaya"); `EPSON L18050 Series` → L18050 (EWR: read key 75/51,
+  "Nihiwatu", pads 64/67/68/75/78/535/536, level bytes 77 and 112 back to
+  94). So the reset tools know both models — read, factory reset,
+  statistics and EEPROM backup (the L18050 read shows its pad bytes
+  without a percentage, see below); the guess matches whole model names
+  only ("T50" never matches inside "ET-2500") and runs again once the
+  extended table has arrived.
+  The L3250 family is upstream's ET-2814 data (verified there on the
+  printer); the L18050 entry is EWR's and has not been verified on the
+  printer from this project yet — back up the EEPROM first.
+- **The third waste counter** (`thirdWaste`, upstream `third_waste`) is read
+  and reset with the other two on the models that have one (ET-2400 …
+  ET-2818, L3250 …).
+- **The reset's completion byte** (`resetCommit`, upstream
+  `waste_reset_commit`, EWR `close`): after the counter writes the byte is
+  read again, ANDed with the model's mask, written back and verified —
+  zeroing the counters alone left the overflow flag set on an ET-2814
+  (upstream's finding). Reported as `completion byte: 1/1` next to
+  *Writes acknowledged*.
+- **Bit-field counters** (`parts`, EWR's byte model `Σ ((raw & mask) >>
+  shift) × weight`): the L-series keep one nibble of byte 0x2F per pad; the
+  other pad's nibble no longer leaks into the percentage. A model whose
+  scale the database does not know (L18050, ET-8550 …) reads its pad bytes
+  and shows `—` instead of a percentage, labelled *Pad counter (scale
+  unknown)*.
+- **Backups cover what a reset can touch** (`epsonBackupAddresses`): the
+  reset map, the counters, the statistics and the serial range, not just
+  0..511 — the L18050's pads sit at 535/536.
+- The factory reset of the simulator exercises the completion byte; the
+  test suite cross-checks every entry (keys, reset values, counter shapes).
+
+### Changed
+
+- **The virtual demo queues step aside when a real printer is installed**
+  (`visibleStatusPrinters`): the chip, the dialog's picker, the strip and
+  the overview list the installed queues only, a saved demo pick falls
+  back to the default focus and is no longer polled, and the chip's cold
+  list shows demo rows only when no real queue is cached. With no printer
+  at all (browser, PWA, a fresh VM) the demo queues remain the only ones,
+  so the e2e suite and the demo flows are unchanged.
+- The chip asks the focused network printer the vendor-neutral way every
+  fourth tick (about a minute), on a pick and on Refresh — read-only SNMP /
+  IPP, no job; a silent printer costs one timeout and changes nothing
+  (`pollNetworkTier`, merged into the last reading).
+- The network reading survives the cache (`CachedMib`): a cold start shows
+  toner and trays without a printer on the line.
+- `sysObjectID` decides the vendor over a guess from the queue name.
+- The Print dialog's `handlePrint` is async (the tray staging); the tray
+  lists are keyed by queue so one printer's trays never show against another.
+
+### Fixed
+
+- A device that answers SNMP but has no Printer-MIB (a router, a print
+  server) no longer reads as a printer with empty tables: the v2c
+  `noSuchInstance` varbinds count as missing.
+- A v1-flavoured agent's table read never completed when the table was
+  short (one dropped varbind per round trip against a 72-OID batch); see
+  `snmpGetAll` above.
+- The supplies class column was read for row 1 only, so every waste
+  receptacle after the first supply read as a consumable.
+- `pollNetworkTier` no longer rejects on a silent printer.
+
 ## [0.23.0] — 2027-01-02
 
 ### Added — the cutter main line against AIDCut (切割记录 · 指定段恢复切割 · 自动复制)

@@ -81,6 +81,8 @@ describe('fetchSystemPrinters', () => {
       name: 'EPSON L3250', port: 'WSD-7eee1cb0', driver: 'EPSON L3250 Series', isDefault: false,
       isNetwork: true, // read from the WSD port — WinSpool's own flag only covers share connections
       status: 'paper-out', isEpson: true,
+      // Vendor comes from the driver / queue name; the address from the port name when it carries one.
+      vendor: 'epson', host: null, hostSource: null,
     });
     expect(printers[1].status).toBe('unknown'); // an unlisted status string never reaches the labels
     expect(printers[1].isDefault).toBe(true);

@@ -27,6 +27,13 @@ export interface SystemPrinter {
   isNetwork: boolean;
   status: PrinterStatus | string;
   isEpson: boolean;
+  /** Vendor family from the queue and driver names: epson, konica-minolta, hp, canon, brother… other. */
+  vendor?: string;
+  /** Network address the status tool can query, when Windows already knows
+   *  it (port name, WSD device registry, Standard TCP/IP port registry). */
+  host?: string | null;
+  /** Where `host` came from: port / wsd / tcpip-port / name. */
+  hostSource?: string | null;
 }
 
 /** One page of the picker: the queues plus the reason there are none when
@@ -54,7 +61,31 @@ function sanitizePrinter(raw: unknown): SystemPrinter | null {
     isNetwork: r.isNetwork === true || isNetworkPort(str(r.port)),
     status: typeof r.status === 'string' && KNOWN_STATUSES.has(r.status) ? r.status : 'unknown',
     isEpson: r.isEpson === true,
+    vendor: typeof r.vendor === 'string' && r.vendor ? r.vendor : vendorOf(r.name, str(r.driver)),
+    host: typeof r.host === 'string' && r.host ? r.host : null,
+    hostSource: typeof r.hostSource === 'string' && r.hostSource ? r.hostSource : null,
   };
+}
+
+/** Vendor family from the queue and driver names — the frontend twin of
+ *  `vendor_of` in printers.rs, for rows that arrive without one (an older
+ *  desktop build, a CUPS list). */
+export function vendorOf(name: string, driver: string): string {
+  const hay = `${driver} ${name}`.toLowerCase();
+  const families: Array<[string[], string]> = [
+    [['konica', 'minolta', 'bizhub', 'magicolor'], 'konica-minolta'],
+    [['epson'], 'epson'],
+    [['hp ', 'hewlett', 'laserjet', 'deskjet', 'officejet', 'pagewide', 'smart tank', 'hp smart'], 'hp'],
+    [['canon', 'pixma', 'imageclass', 'maxify'], 'canon'],
+    [['brother', 'dcp-', 'mfc-', 'hl-'], 'brother'],
+    [['lexmark'], 'lexmark'],
+    [['ricoh', 'aficio', 'nashuatec', 'imagistic'], 'ricoh'],
+    [['kyocera', 'taskalfa', 'ecosys', 'copystar'], 'kyocera'],
+    [['samsung', 'xpress', 'proxpress'], 'samsung'],
+    [['xerox', 'phaser', 'workcentre', 'versalink'], 'xerox'],
+  ];
+  for (const [needles, vendor] of families) if (needles.some(n => hay.includes(n))) return vendor;
+  return 'other';
 }
 
 /** True when a spooler port name points at a network-attached printer.

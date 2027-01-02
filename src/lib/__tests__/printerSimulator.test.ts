@@ -4,6 +4,7 @@ import {
   encodeSt2, extractCtrlFrames, getVirtualPrinter, isVirtualPrinter, resetVirtualPrinter, virtualPrinterId, virtualPrinterLabel, virtualPrinterRow,
   virtualPrinterRows, PRINTER_SIM_SCENARIOS, VIRTUAL_PRINTERS,
 } from '../printerSimulator';
+import { VIRTUAL_LASER_ID } from '../virtualLaser';
 import { EPSON_MODELS } from '../epsonModels';
 import {
   buildD4Command, buildRemoteCommand, buildEjlIdRequest, buildCartridgeQuery, buildVersionQuery,
@@ -147,7 +148,7 @@ describe('PrinterSimulator protocol answers', () => {
 describe('EEPROM emulation through the real tool functions', () => {
   it('reads the waste counters of the emulated model', async () => {
     const r = await epsonReadWaste(VIRTUAL_PRINTER_ID, MODEL, { transport: 'virtual' });
-    expect(r.readings.map(x => x.label)).toEqual(['Main waste pad', 'Borderless waste']);
+    expect(r.readings.map(x => x.label)).toEqual(['Main waste pad', 'Borderless waste', 'Third waste counter']);
     expect(r.readings[0]!.percent).toBeCloseTo(21, 0);
     expect(r.values.get(47)).toBeDefined();
   });
@@ -206,7 +207,7 @@ describe('EEPROM emulation through the real tool functions', () => {
     expect(r.okCount).toBe(Object.keys(MODEL.rawReset).length);
     expect(r.naCount).toBe(0);
     const after = await epsonReadWaste(VIRTUAL_PRINTER_ID, MODEL, { transport: 'virtual' });
-    expect(after.readings.map(x => x.percent)).toEqual([0, 0]);
+    expect(after.readings.map(x => x.percent)).toEqual([0, 0, 0]);
   });
 
   it('dumps the whole counter area for the backup flow', async () => {
@@ -222,7 +223,7 @@ describe('EEPROM emulation through the real tool functions', () => {
     const sim = getVirtualPrinter();
     sim.loadScenario('healthy');
     const oids = MODEL.mainWaste.oids;
-    expect(wastePercent(oids.map(a => sim.eeprom.get(a)), MODEL.mainWaste.divider)).toBeCloseTo(21, 0);
+    expect(wastePercent(oids.map(a => sim.eeprom.get(a)), MODEL.mainWaste.divider!)).toBeCloseTo(21, 0);
   });
 });
 
@@ -261,13 +262,20 @@ describe('scenarios', () => {
     }
   });
 
-  it('offers a second virtual queue with its own simulator, so the multi-printer views have something to show', () => {
-    expect(VIRTUAL_PRINTERS.map(v => v.id)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID]);
+  it('offers a second virtual queue and a virtual laser, so the multi-printer views have something to show', () => {
+    expect(VIRTUAL_PRINTERS.map(v => v.id)).toEqual([VIRTUAL_PRINTER_ID, VIRTUAL_PRINTER_2_ID, VIRTUAL_LASER_ID]);
     const rows = virtualPrinterRows();
     expect(rows.map(r => [r.name, r.driver, r.status])).toEqual([
       [VIRTUAL_PRINTER_ID, 'EPSON ET-2800 Series (virtual)', 'idle'],
       [VIRTUAL_PRINTER_2_ID, 'EPSON ET-2800 Series #2 (virtual)', 'idle'],
+      [VIRTUAL_LASER_ID, 'KONICA MINOLTA C360iSeriesPCL (virtual)', 'idle'],
     ]);
+    // The laser is a network queue of another brand: no Epson flag, its demo address on board.
+    const laser = rows.find(r => r.name === VIRTUAL_LASER_ID)!;
+    expect(laser.isEpson).toBe(false);
+    expect(laser.vendor).toBe('konica-minolta');
+    expect(laser.isNetwork).toBe(true);
+    expect(typeof laser.host).toBe('string');
     // Low on ink is protocol data: the second queue's Windows view says nothing.
     expect(getVirtualPrinter(VIRTUAL_PRINTER_2_ID).scenario).toBe('ink-low');
     expect(virtualPrinterRow(VIRTUAL_PRINTER_2_ID).port).toBe('USB004 (Virtual printer)');

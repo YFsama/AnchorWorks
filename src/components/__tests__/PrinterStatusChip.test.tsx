@@ -7,7 +7,7 @@ import {
   consumePendingPrinterStatusTab, getPrinterSnapshot, pollPrinterStatus, rememberPrinterSnapshot, setPrinterSnapshot, toCachedSnapshot,
   type PrinterSnapshot, type StatusPrinterList, type WatchedPoll,
 } from '../../lib/printerStatus';
-import { getVirtualPrinter, resetVirtualPrinter, virtualPrinterRows, VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, type PrinterSimScenario } from '../../lib/printerSimulator';
+import { getVirtualPrinter, resetVirtualPrinter, VIRTUAL_PRINTER_2_ID, VIRTUAL_PRINTER_ID, type PrinterSimScenario } from '../../lib/printerSimulator';
 
 /**
  * The status-bar printer chip (the monitor itself is covered by the
@@ -127,8 +127,8 @@ describe('PrinterStatusChip', () => {
     expect(chip.getAttribute('data-printer-chip')).toBe('ok');
     const button = chip.querySelector('button')!;
     expect(button.textContent).toContain('Virtual printer (demo)');
-    // Two queues are watched; the second one is counted, not named.
-    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +1');
+    // Three virtual queues are watched; the other two are counted, not named.
+    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +2');
     expect(c.querySelector('[data-printer-alerts]')).toBeNull();
 
     click(button);
@@ -144,7 +144,7 @@ describe('PrinterStatusChip', () => {
     // Every queue has a line; the focused one is marked.
     const options = Array.from(popover.querySelectorAll('[data-printer-option]'));
     expect(options.map(o => [o.getAttribute('data-printer-option'), o.getAttribute('data-printer-option-health'), o.getAttribute('aria-selected')])).toEqual([
-      ['virtual:printer', 'ok', 'true'], ['virtual:printer-2', 'ok', 'false'],
+      ['virtual:printer', 'ok', 'true'], ['virtual:printer-2', 'ok', 'false'], ['virtual:laser', 'ok', 'false'],
     ]);
     expect(options[0]!.textContent).toContain('Idle');
     // A clean printer has nothing to fix: no Fix… jump.
@@ -200,7 +200,7 @@ describe('PrinterStatusChip', () => {
     const popover = c.querySelector('[data-printer-popover]')!;
     const options = Array.from(popover.querySelectorAll<HTMLElement>('[data-printer-option]'));
     expect(options.map(o => [o.getAttribute('data-printer-option'), o.getAttribute('data-printer-option-health'), o.getAttribute('data-printer-option-alerts'), o.getAttribute('aria-selected')])).toEqual([
-      ['virtual:printer', 'ok', '0', 'true'], ['virtual:printer-2', 'error', '3', 'false'],
+      ['virtual:printer', 'ok', '0', 'true'], ['virtual:printer-2', 'error', '3', 'false'], ['virtual:laser', 'ok', '0', 'false'],
     ]);
     expect(options[1]!.textContent).toContain('Virtual printer 2 (demo)');
     expect(options[1]!.textContent).toContain('Paper jam');
@@ -212,7 +212,7 @@ describe('PrinterStatusChip', () => {
     click(options[1]);
     await settle();
     expect(chip.querySelector('button')!.textContent).toContain('Virtual printer 2 (demo)');
-    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +1');
+    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +2');
     expect(popover.querySelector('[data-printer-option][aria-selected="true"]')!.getAttribute('data-printer-option')).toBe(VIRTUAL_PRINTER_2_ID);
     expect(JSON.parse(localStorage.getItem('vector.printer.status.prefs')!).printer).toBe(VIRTUAL_PRINTER_2_ID);
     expect(getPrinterSnapshot()!.printer).toBe(VIRTUAL_PRINTER_2_ID);
@@ -239,25 +239,40 @@ describe('PrinterStatusChip', () => {
     expect(row.getAttribute('data-printer-option-alerts')).toBe('1');
   });
 
+  // PDF is the Windows default but prints to a file; the LaserJet is the first paper queue.
+  const realQueues: StatusPrinterList = { error: '', printers: [
+    { name: 'Microsoft Print to PDF', port: 'PORTPROMPT:', driver: 'Microsoft Print To PDF', isDefault: true, isNetwork: false, status: 'idle', isEpson: false },
+    { name: 'HP LaserJet', port: 'USB001', driver: 'HP Universal', isDefault: false, isNetwork: false, status: 'idle', isEpson: false },
+  ] };
+  const pollOf = (list: StatusPrinterList) => async () => {
+    const actual = await import('../../lib/printerStatus');
+    const focus = actual.defaultFocusPrinter(list);
+    return { list, focus, snapshots: await Promise.all([focus, ...list.printers.map(p => p.name)].map(n => actual.pollSpoolerTier(n, Date.now(), list))) };
+  };
+
   it('a cold start with nothing picked focuses the default paper queue, not the demo printer', async () => {
-    // PDF is the Windows default but prints to a file; the LaserJet is the first paper queue.
-    const list: StatusPrinterList = { error: '', printers: [
-      ...virtualPrinterRows(),
-      { name: 'Microsoft Print to PDF', port: 'PORTPROMPT:', driver: 'Microsoft Print To PDF', isDefault: true, isNetwork: false, status: 'idle', isEpson: false },
-      { name: 'HP LaserJet', port: 'USB001', driver: 'HP Universal', isDefault: false, isNetwork: false, status: 'idle', isEpson: false },
-    ] };
-    watcher.poll = async () => {
-      const actual = await import('../../lib/printerStatus');
-      const focus = actual.defaultFocusPrinter(list);
-      return { list, focus, snapshots: await Promise.all([focus, ...list.printers.map(p => p.name)].map(n => actual.pollSpoolerTier(n, Date.now(), list))) };
-    };
+    watcher.poll = pollOf(realQueues);
     const c = await mount();
     await settle();
     const chip = c.querySelector('[data-printer-chip]')!;
     expect(chip.querySelector('button')!.textContent).toContain('HP LaserJet');
-    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +3');
+    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +1');
     expect(getPrinterSnapshot()!.printer).toBe('HP LaserJet');
     // The focus is remembered, so the next cold start opens on it.
+    expect(JSON.parse(localStorage.getItem('vector.printer.status.prefs')!).printer).toBe('HP LaserJet');
+  });
+
+  it('shows no demo queue beside real printers — a saved demo pick gives way to the default focus', async () => {
+    localStorage.setItem('vector.printer.status.prefs', JSON.stringify({ printer: VIRTUAL_PRINTER_ID }));
+    watcher.poll = pollOf(realQueues);
+    const c = await mount();
+    await settle();
+    const chip = c.querySelector('[data-printer-chip]')!;
+    expect(chip.querySelector('button')!.textContent).toContain('HP LaserJet');
+    click(chip.querySelector('button'));
+    await settle();
+    const options = Array.from(c.querySelectorAll('[data-printer-option]')).map(o => o.getAttribute('data-printer-option'));
+    expect(options).toEqual(['Microsoft Print to PDF', 'HP LaserJet']);
     expect(JSON.parse(localStorage.getItem('vector.printer.status.prefs')!).printer).toBe('HP LaserJet');
   });
 
@@ -277,7 +292,7 @@ describe('PrinterStatusChip', () => {
     expect(getPrinterSnapshot()!.printer).toBe(VIRTUAL_PRINTER_2_ID);
     expect(getPrinterSnapshot()!.issues.map(i => i.id)).toEqual(['epson-st2.ink-low']);
     expect(chip.getAttribute('data-printer-chip')).toBe('warn');
-    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +1');
+    expect(chip.querySelector('[data-printer-others]')!.textContent).toBe(' +2');
     expect(chip.querySelector('[data-printer-alerts]')!.textContent).toBe('1');
   });
 

@@ -23,14 +23,15 @@ import {
   EPSON_ACTIONS, EPSON_TEMPLATES, epsonTransact, explainEpsonReply, toHex,
   formatSt2Summary, listEpsonPrinters, parseEjlIdReply, parseOldInkReply, parseSt2Status,
   saveEpsonPrefs, loadEpsonPrefs, epsonCtrlBytes,
-  epsonReadWaste, epsonResetWastePermanent, epsonResetWasteTemporary, guessEpsonModel,
+  epsonReadWaste, epsonResetWastePermanent, epsonResetWasteTemporary, guessEpsonModel, epsonBackupAddresses,
   epsonDumpEeprom, epsonRestoreBackup, epsonReadStats, makeEepromBackup, parseEepromBackup,
   hostFromPortName, parseCartridgeReply, parseFirmwareReply, parseDeviceIdReply,
   buildCartridgeQuery, buildVersionQuery, buildDeviceIdQuery, epsonSnmpCtrl, epsonReadCartridges,
   type CartridgeRecord, type EpsonAction, type EpsonPrinter, type EpsonStatReading,
   type EpsonTransport, type St2Status, type WasteReadResult,
 } from '../lib/epsonMaint';
-import { EPSON_MODELS } from '../lib/epsonModels';
+import { ensureEpsonModelDatabase, lookupEpsonModel } from '../lib/epsonModels';
+import { useEpsonModelNames } from '../lib/hooks/useEpsonModelNames';
 import { download } from '../lib/io';
 
 interface LogEntry {
@@ -86,8 +87,8 @@ export default function EpsonMaintDialog() {
   const selected = useMemo(() => printers.find(p => p.name === printer) ?? null, [printers, printer]);
   const epsonPrinters = useMemo(() => printers.filter(p => p.isEpson), [printers]);
   const others = useMemo(() => printers.filter(p => !p.isEpson), [printers]);
-  const modelNames = useMemo(() => Object.keys(EPSON_MODELS).sort(), []);
-  const modelEntry = useMemo(() => (model ? EPSON_MODELS[model] ?? null : null), [model]);
+  const modelNames = useEpsonModelNames();
+  const modelEntry = lookupEpsonModel(model);
 
   const push = (dir: LogEntry['dir'], text: string) => {
     setEntries(prev => [...prev.slice(-199), { id: logSeq++, ts: nowMs(), dir, text }]);
@@ -329,7 +330,8 @@ export default function EpsonMaintDialog() {
     setBusy(true);
     try {
       const r = await epsonResetWastePermanent(printer, modelEntry, { log: push, transport, host: host.trim() || undefined });
-      push(r.ok ? 'info' : 'err', `${t('Writes acknowledged')}: ${r.okCount}/${r.total}${r.naCount > 0 ? ` · NA ${r.naCount}` : ''}`);
+      const commitNote = r.commit.length ? ` · ${t('completion byte')}: ${r.commit.filter(c => c.verified).length}/${r.commit.length}` : '';
+      push(r.ok ? 'info' : 'err', `${t('Writes acknowledged')}: ${r.okCount}/${r.total}${r.naCount > 0 ? ` · NA ${r.naCount}` : ''}${commitNote}`);
       if (r.ok) toast.success(t('Waste counters reset. Read them back to verify.'));
       else push('err', t('Not every write was acknowledged — verify the model choice and try reading the counters.'));
     } catch (e) {
@@ -361,12 +363,7 @@ export default function EpsonMaintDialog() {
     if (!window.confirm(t('Back up the EEPROM now? This only reads — nothing is modified.'))) return;
     setBusy(true);
     try {
-      // Counters and stats all live in 0..511; add the serial range when
-      // the model keeps it higher (e.g. ET series near 1604).
-      const addrs = new Set<number>();
-      for (let a = 0; a <= 511; a++) addrs.add(a);
-      for (const a of modelEntry.serial ?? []) addrs.add(a);
-      const dump = await epsonDumpEeprom(printer, modelEntry, [...addrs], { transport, log: push, host: host.trim() || undefined });
+      const dump = await epsonDumpEeprom(printer, modelEntry, epsonBackupAddresses(modelEntry), { transport, log: push, host: host.trim() || undefined });
       if (dump.answered === 0) {
         push('info', t('No EEPROM answers — check the model choice; a wrong read key keeps the printer silent.'));
         return;
@@ -387,6 +384,7 @@ export default function EpsonMaintDialog() {
     if (!printer || !modelEntry) { toast.warn(t('Pick a printer and model first.'), { title: t('Epson maintenance') }); return; }
     try {
       const text = await file.text();
+      await ensureEpsonModelDatabase();
       const backup = parseEepromBackup(text);
       if (backup.model !== model) {
         toast.warn(`${t('The backup is for model')} ${backup.model} — ${t('current selection')}: ${model}`, { title: t('Epson maintenance') });
@@ -545,7 +543,7 @@ export default function EpsonMaintDialog() {
             </div>
             {modelEntry && (
               <div className="mt-1 text-[10px] text-muted tabular-nums">
-                {t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]} · {t('main counter')} {modelEntry.mainWaste.oids.join(',')} ÷ {modelEntry.mainWaste.divider}
+                {t('read key')} {modelEntry.readKey[0]}/{modelEntry.readKey[1]} · {t('main counter')} {modelEntry.mainWaste.oids.join(',')}{modelEntry.mainWaste.divider !== undefined ? ` ÷ ${modelEntry.mainWaste.divider}` : ` · ${t('scale unknown')}`}
               </div>
             )}
             <div className="mt-1.5 flex items-center gap-1.5">

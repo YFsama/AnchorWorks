@@ -16,7 +16,9 @@
  */
 
 import { callNative } from './runtime';
-import { EPSON_MODELS, type EpsonModelEntry } from './epsonModels';
+import {
+  counterPercent, counterValue, epsonModelNames, epsonWasteCounters, lookupEpsonModel, type EpsonModelEntry,
+} from './epsonModels';
 import { toHex } from './hex';
 import { VIRTUAL_PRINTER_ID, getVirtualPrinter, isVirtualPrinter } from './printerSimulator';
 
@@ -665,47 +667,52 @@ export interface WasteReadResult {
 
 /**
  * Read the waste-ink counters of one model in a single D4 session: build a
- * read frame for every unique counter address (main + borderless), send the
- * D4 entry followed by all frames in one RAW job, then map "EE:" answers
+ * read frame for every unique counter address (main, borderless, third…), send
+ * the D4 entry followed by all frames in one RAW job, then map "EE:" answers
  * back onto addresses. No state is modified.
  */
 export async function epsonReadWaste(
   printer: string, model: EpsonModelEntry, opts: EpsonCtrlOptions = {},
 ): Promise<WasteReadResult> {
   const { log, transport = 'bare' } = opts;
-  const oids = [...new Set([...model.mainWaste.oids, ...(model.borderlessWaste?.oids ?? [])])];
+  const counters = epsonWasteCounters(model);
+  const oids = [...new Set(counters.flatMap(c => c.counter.oids))];
   const frames = oids.map(a => eepromReadFrame(model.readKey, a));
   log?.('tx', `EEPROM read ${oids.length} addresses (${transport}): ${hexOf(frames[0])}${oids.length > 1 ? ' +…' : ''}`);
   const reply = await ctrlExchange(printer, frames, transport, 1500, opts.host);
   log?.('rx', explainEpsonReply(reply));
   const reads = parseEepromReads(reply);
   const values = new Map<number, number>(reads.map(r => [r.addr, r.value]));
-  const readings: WasteReading[] = [{
-    label: 'Main waste pad',
-    percent: wastePercent(model.mainWaste.oids.map(a => values.get(a) ?? null), model.mainWaste.divider),
-    oids: model.mainWaste.oids,
-  }];
-  if (model.borderlessWaste) {
-    readings.push({
-      label: 'Borderless waste',
-      percent: wastePercent(model.borderlessWaste.oids.map(a => values.get(a) ?? null), model.borderlessWaste.divider),
-      oids: model.borderlessWaste.oids,
-    });
-  }
+  const readings: WasteReading[] = counters.map(({ label, counter }) => ({
+    label,
+    percent: counterPercent(counter, counterValue(counter, a => values.get(a))),
+    oids: counter.oids,
+  }));
   return { readings, values, reply, reads };
+}
+
+/** One completion byte of the factory reset (model.resetCommit). */
+export interface EepromCommitStep {
+  addr: number;
+  /** The byte read back after the counter writes; null when it did not answer. */
+  before: number | null;
+  /** before & mask — what the completion byte has to hold afterwards. */
+  after: number;
+  verified: boolean;
 }
 
 /**
  * Permanent waste-ink reset: write the model's factory map (rawReset —
  * counter bytes to 0 plus maintenance-level bytes back to 94) in one D4
- * session. Returns per-address acknowledgement; every write must answer
- * ":OK;" for success.
+ * session, then apply the model's completion bytes (resetCommit) when it has
+ * any. Returns per-address acknowledgement; every write must answer ":OK;" and
+ * every completion byte must read back as expected for success.
  */
 export async function epsonResetWastePermanent(
   printer: string,
   model: EpsonModelEntry,
   opts: EpsonCtrlOptions = {},
-): Promise<{ ok: boolean; okCount: number; naCount: number; total: number; reply: Uint8Array }> {
+): Promise<{ ok: boolean; okCount: number; naCount: number; total: number; reply: Uint8Array; commit: EepromCommitStep[] }> {
   const { log, transport = 'bare' } = opts;
   const entries = Object.entries(model.rawReset).map(([a, v]) => ({ addr: parseInt(a, 10), value: v }));
   const frames = entries.map(e => eepromWriteFrame(model.readKey, model.writeKey, e.addr, e.value));
@@ -713,7 +720,42 @@ export async function epsonResetWastePermanent(
   const reply = await ctrlExchange(printer, frames, transport, 1500, opts.host);
   log?.('rx', explainEpsonReply(reply));
   const { ok, na } = parseEepromStatus(reply);
-  return { ok: entries.length > 0 && ok >= entries.length && na === 0, okCount: ok, naCount: na, total: entries.length, reply };
+  const written = entries.length > 0 && ok >= entries.length && na === 0;
+  const commit: EepromCommitStep[] = [];
+  // The completion step only makes sense after every counter write landed.
+  if (written) {
+    for (const [a, mask] of Object.entries(model.resetCommit ?? {})) {
+      commit.push(await commitResetByte(printer, model, parseInt(a, 10), mask, transport, opts.host, log));
+    }
+  }
+  return { ok: written && commit.every(c => c.verified), okCount: ok, naCount: na, total: entries.length, reply, commit };
+}
+
+/**
+ * Completion byte (epson_print_conf _commit_waste_reset, EWR "close"): read
+ * the byte again AFTER the counter writes — never a value cached before them —
+ * clear the bits the mask does not keep and verify the result. Zeroing the
+ * counters alone leaves the overflow flag set on some firmware (ET-2812 class),
+ * so an ACK alone does not prove the step.
+ */
+async function commitResetByte(
+  printer: string, model: EpsonModelEntry, addr: number, mask: number,
+  transport: EpsonTransport, host: string | undefined, log: EpsonLogFn | undefined,
+): Promise<EepromCommitStep> {
+  const readBack = async (): Promise<number | null> => {
+    const reply = await ctrlExchange(printer, [eepromReadFrame(model.readKey, addr)], transport, 1500, host);
+    log?.('rx', `waste reset flag @${addr}: ${explainEpsonReply(reply)}`);
+    return parseEepromReads(reply).find(r => r.addr === addr)?.value ?? null;
+  };
+  const before = await readBack();
+  const step: EepromCommitStep = { addr, before, after: before === null ? 0 : before & mask, verified: false };
+  if (before === null) return step;
+  if (step.after !== before) {
+    const reply = await ctrlExchange(printer, [eepromWriteFrame(model.readKey, model.writeKey, addr, step.after)], transport, 1500, host);
+    log?.('rx', `waste reset commit @${addr} -> 0x${step.after.toString(16).padStart(2, '0')}: ${explainEpsonReply(reply)}`);
+  }
+  step.verified = await readBack() === step.after;
+  return step;
 }
 
 /**
@@ -761,10 +803,26 @@ export function parseEepromBackup(text: string): EepromBackup {
   if (data.app !== 'AnchorWorks' || data.kind !== 'epson-eeprom' || typeof data.values !== 'object' || data.values === null) {
     throw new Error('not an AnchorWorks EEPROM backup file');
   }
-  if (!data.model || !EPSON_MODELS[data.model]) {
+  if (!data.model || !lookupEpsonModel(data.model)) {
     throw new Error(`backup is for unknown model "${data.model}"`);
   }
   return data as EepromBackup;
+}
+
+/**
+ * Addresses a backup should cover: counters and stats live in 0..511, plus
+ * everything the model's reset map, counters and serial range name when it
+ * sits higher (ET series keep the serial near 1604, photo models the pads
+ * near 535).
+ */
+export function epsonBackupAddresses(model: EpsonModelEntry): number[] {
+  const addrs = new Set<number>();
+  for (let a = 0; a <= 511; a++) addrs.add(a);
+  for (const a of Object.keys(model.rawReset)) addrs.add(parseInt(a, 10));
+  for (const { counter } of epsonWasteCounters(model)) for (const a of counter.oids) addrs.add(a);
+  for (const list of Object.values(model.stats ?? {})) for (const a of list) addrs.add(a);
+  for (const a of model.serial ?? []) addrs.add(a);
+  return [...addrs].sort((a, b) => a - b);
 }
 
 /**
@@ -1019,22 +1077,28 @@ export async function epsonReadCartridges(
  * Guess the database model name from what the spooler and the printer
  * themselves report: the "MDL:" field of an @EJL ID reply first (most
  * precise), then the Windows printer name ("EPSON ET-2720 Series").
- * Longest database name wins so "ET-2720" beats a partial "ET-2".
+ * A name only counts as a whole word — "L3250" matches "EPSON L3250 Series"
+ * but "T50" never matches inside "ET-2500" — and the longest match wins so
+ * "Stylus Photo PX720WD" beats "PX720WD".
  */
 export function guessEpsonModel(printerName: string, identity = ''): string | null {
-  const names = Object.keys(EPSON_MODELS);
+  const names = epsonModelNames();
+  const longestWordHit = (hay: string): string | null => {
+    let best: string | null = null;
+    for (const n of names) {
+      if (n.length < 3 || (best !== null && n.length <= best.length)) continue;
+      const needle = n.toLowerCase();
+      for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + 1)) {
+        const before = at > 0 ? hay[at - 1] : '';
+        const after = hay[at + needle.length] ?? '';
+        if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) { best = n; break; }
+      }
+    }
+    return best;
+  };
   const mdl = identity.match(/MDL:([^;]+)/i)?.[1]?.trim().replace(/\s+Series$/i, '');
-  if (mdl) {
-    const hit = names.find(n => n.toLowerCase() === mdl.toLowerCase())
-      ?? names.find(n => mdl.toLowerCase().includes(n.toLowerCase()));
-    if (hit) return hit;
-  }
-  let best: string | null = null;
-  const hay = printerName.toLowerCase();
-  for (const n of names) {
-    if (hay.includes(n.toLowerCase()) && (best === null || n.length > best.length)) best = n;
-  }
-  return best;
+  const hit = longestWordHit((mdl ?? '').toLowerCase()) ?? longestWordHit(printerName.toLowerCase());
+  return hit;
 }
 
 /** Maintenance actions. `documented` = part of public ESC/P2 reference;

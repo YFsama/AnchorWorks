@@ -35,13 +35,18 @@
  */
 
 import type { St2Status } from './epsonMaint';
+import type { PrinterMibStatus } from './printerMib';
+import { findTroubleCode, RECEPTACLE_HIGH_PERCENT, SUPPLY_LOW_PERCENT } from './printerMib';
+import { KM_CODES } from './printerKmCodes';
+import { KM_TROUBLE_ENTRY, MIB_CODES } from './printerMibCodes';
 
 export type ErrorFamily =
   | 'epson-panel' | 'epson-lights' | 'epson-st2'
-  | 'spooler' | 'spooler-job' | 'windows-print' | 'app';
+  | 'spooler' | 'spooler-job' | 'windows-print' | 'app'
+  | 'km-panel' | 'printer-mib';
 
 export type ErrorSeverity = 'error' | 'warning' | 'info';
-export type ErrorSource = 'epson' | 'community' | 'microsoft' | 'app';
+export type ErrorSource = 'epson' | 'community' | 'microsoft' | 'app' | 'konica-minolta';
 
 /** Built-in tools an entry's recommended handling can jump to. */
 export type PrinterTool =
@@ -783,6 +788,10 @@ export const ERROR_CODES: ErrorCodeEntry[] = [
     fixes: ['Install the printer driver, or start the Print Spooler service.'],
   },
 
+  ...KM_CODES,
+  KM_TROUBLE_ENTRY,
+  ...MIB_CODES,
+
   /* ---------------- Anchorworks-side conditions ------------------------ */
   {
     id: 'app.web-shell', family: 'app', code: 'Desktop app needed', severity: 'info', source: APP,
@@ -794,10 +803,11 @@ export const ERROR_CODES: ErrorCodeEntry[] = [
   {
     id: 'app.no-reply', family: 'app', code: 'No reply', severity: 'warning', source: APP,
     title: 'The printer did not answer the status query',
-    cause: 'Many models only answer over the 1284.4 handshake, some never expose ST2 — and a printer in a hard error state answers nothing at all.',
+    cause: 'Many models only answer over the 1284.4 handshake, some never expose ST2, network printers may have SNMP switched off — and a printer in a hard error state answers nothing at all.',
     fixes: [
       'Check the printer panel for an error code and look it up in the search box above.',
-      'Switch the transport to 1284.4 handshake; for a network printer try SNMP.',
+      'Leave the transport on Auto: it tries the network (SNMP, then IPP), the 1284.4 handshake and the simple transport in turn.',
+      'For a network printer, check the address shown next to the transport and correct it if the printer moved.',
       'Run the print self-test on the Print debug tab to check the raw channel.',
     ],
     tools: ['print-debug', 'refresh'],
@@ -805,8 +815,8 @@ export const ERROR_CODES: ErrorCodeEntry[] = [
   {
     id: 'app.non-epson', family: 'app', code: 'Epson only', severity: 'info', source: APP,
     title: 'Ink and reset tools support Epson printers',
-    cause: 'The selected queue is not an Epson. Windows status and queue diagnostics work for any printer; protocol-level ink levels and resets need an Epson.',
-    fixes: ['Pick an Epson queue, or use the Epson maintenance dialog for a driver-renamed Epson.'],
+    cause: 'The selected queue is not an Epson and did not answer on the network. Windows status and queue diagnostics work for any printer; tray, toner and alert readings need the printer on the network (SNMP or IPP); protocol-level ink levels and resets need an Epson.',
+    fixes: ['For a network printer, check that it is on and that the address next to the transport is right; a USB-only printer shows its trays through the Windows driver only.', 'Pick an Epson queue, or use the Epson maintenance dialog for a driver-renamed Epson.'],
     tools: ['raw-workbench'],
   },
 ];
@@ -833,12 +843,15 @@ export function errorCodeById(id: string): ErrorCodeEntry | null {
  */
 export function normalizeCode(input: string): string | null {
   let s = input.toUpperCase()
-    .replace(/ERROR|ERR|CODE|EPSON|WINDOWS|错误码|错误|显示/g, ' ')
+    .replace(/ERROR|ERR|CODE|EPSON|WINDOWS|TROUBLE|错误码|错误|显示|故障/g, ' ')
     .replace(/[\s:：#_-]+/g, ' ')
     .trim();
   const ewi = s.match(/^([EWI])\s*(-\s*)?(\d{2})$/);
   if (ewi) return `${ewi[1]}-${ewi[3]}`;
   s = s.replace(/\s+/g, '');
+  // Konica Minolta trouble codes: C plus four characters, dash or not (C-0202, C2551, C2A11, CA051).
+  const km = s.match(/^C-?([0-9A-F]{4})$/);
+  if (km) return `C-${km[1]}`;
   const hex = s.match(/^(?:0?X)?([0-9A-F]{1,2})$/);
   if (hex) return `0x${hex[1]}`;
   // Windows error numbers (1722) and Epson six-digit codes (000031) stay as typed.
@@ -872,8 +885,11 @@ export interface ErrorCodeLookup {
 /** Resolve a typed code or description. */
 export function lookupErrorCode(input: string): ErrorCodeLookup {
   const key = normalizeCode(input);
-  const exact = key ? byCode[key] ?? null : null;
+  let exact = key ? byCode[key] ?? null : null;
   const text = input.trim();
+  // A well-formed trouble code the list does not carry still gets the
+  // generic procedure, shown under the code that was typed.
+  if (!exact && key && /^C-[0-9A-F]{4}$/.test(key)) exact = { ...byId.get('km-panel.generic')!, code: key };
   const suggestions = exact || !text ? [] : ERROR_CODES.filter(e => matchesText(e, text)).slice(0, 8);
   return { entry: exact, suggestions };
 }
@@ -906,7 +922,9 @@ export interface DiagnoseInput {
   jobs: SpoolerJobLike[] | null;
   /** Waste-counter readings (percent) from the EEPROM tool. */
   waste: Array<{ label: string; percent: number | null }> | null;
-  printer: { name: string; isEpson: boolean } | null;
+  /** The vendor-neutral network reading (Printer-MIB / IPP), when one answered. */
+  mib?: PrinterMibStatus | null;
+  printer: { name: string; isEpson: boolean; vendor?: string } | null;
   shell: 'tauri' | 'electron' | 'web';
   /** A protocol query was attempted this poll. */
   queried: boolean;
@@ -972,7 +990,15 @@ export const WASTE_DUE_PERCENT = 85;
 
 /** Conditions that mean "not reachable" rather than "broken" — the verdict
  *  is `offline` when no other error is present. */
-const OFFLINE_IDS = new Set(['spooler.offline', 'spooler.work-offline', 'spooler.server-offline', 'spooler-job.offline']);
+const OFFLINE_IDS = new Set(['spooler.offline', 'spooler.work-offline', 'spooler.server-offline', 'spooler-job.offline', 'printer-mib.offline']);
+
+/** Every hrPrinterDetectedErrorState bit has an entry of the same name. */
+const MIB_BIT_IDS: Record<string, string> = {
+  lowPaper: 'printer-mib.lowPaper', noPaper: 'printer-mib.noPaper', lowToner: 'printer-mib.lowToner', noToner: 'printer-mib.noToner',
+  doorOpen: 'printer-mib.doorOpen', jammed: 'printer-mib.jammed', offline: 'printer-mib.offline', serviceRequested: 'printer-mib.serviceRequested',
+  inputTrayMissing: 'printer-mib.inputTrayMissing', outputTrayMissing: 'printer-mib.outputTrayMissing', markerSupplyMissing: 'printer-mib.markerSupplyMissing',
+  outputNearFull: 'printer-mib.outputNearFull', outputFull: 'printer-mib.outputFull', inputTrayEmpty: 'printer-mib.inputTrayEmpty', overduePreventMaint: 'printer-mib.overduePreventMaint',
+};
 
 function issue(entryId: string, detail?: string, overrides?: Partial<Pick<ErrorCodeEntry, 'title' | 'code' | 'severity'>>): Issue {
   const base = byId.get(entryId);
@@ -1047,6 +1073,41 @@ export function diagnose(input: DiagnoseInput): { issues: Issue[]; health: Print
     else if (w.percent >= WASTE_DUE_PERCENT) add(issues, issue('epson-panel.W-11', `${w.label} ${Math.round(w.percent)}%`));
   }
 
+  // --- Vendor-neutral network reading (Printer-MIB / IPP) ----------------
+  const mib = input.mib ?? null;
+  if (mib) {
+    for (const bit of mib.errorBits) {
+      const target = MIB_BIT_IDS[bit];
+      if (target) add(issues, issue(target));
+    }
+    for (const supply of mib.supplies) {
+      const pct = supply.percent;
+      if (supply.receptacle) {
+        if (pct !== null && pct >= 100) add(issues, issue('printer-mib.waste-full', `${supply.name} ${Math.round(pct)}%`));
+        else if (pct !== null && pct >= RECEPTACLE_HIGH_PERCENT) add(issues, issue('printer-mib.waste-near-full', `${supply.name} ${Math.round(pct)}%`));
+      } else if (supply.type === 'opc' || supply.type === 'fuser' || supply.type === 'transferUnit') {
+        if (pct !== null && pct <= SUPPLY_LOW_PERCENT) add(issues, issue('printer-mib.unit-near-end', `${supply.name} ${Math.round(pct)}%`));
+      } else if (pct !== null) {
+        if (pct <= 0) add(issues, issue('printer-mib.supply-empty', `${supply.name} 0%`));
+        else if (pct <= SUPPLY_LOW_PERCENT) add(issues, issue('printer-mib.supply-low', `${supply.name} ${Math.round(pct)}%`));
+      }
+    }
+    for (const tray of mib.trays) {
+      if (tray.level === 0 || tray.percent === 0) add(issues, issue('printer-mib.inputTrayEmpty', tray.media ? `${tray.name} · ${tray.media}` : tray.name));
+      else if (tray.status.critical) add(issues, issue('printer-mib.tray-fault', tray.name));
+      if (tray.status.offline) add(issues, issue('printer-mib.tray-offline', tray.name));
+    }
+    let trouble = findTroubleCode(mib.display);
+    for (const alert of mib.alerts) {
+      const code = findTroubleCode(alert.description) ?? findTroubleCode(alert.code);
+      if (code) { trouble ??= code; continue; }
+      if (alert.severity === 'critical') add(issues, issue('printer-mib.alert-critical', alert.description || alert.code || alert.group));
+      else if (alert.severity === 'warning') add(issues, issue('printer-mib.alert-warning', alert.description || alert.code || alert.group));
+    }
+    if (trouble) add(issues, issue('km-panel.trouble', trouble));
+    if (mib.state === 'printing') add(issues, issue('spooler.printing'));
+  }
+
   // --- Spooler flags -----------------------------------------------------
   if (spooler) {
     const spoolerIssues = issues.length;
@@ -1089,7 +1150,7 @@ export function diagnose(input: DiagnoseInput): { issues: Issue[]; health: Print
 
   // --- Anchorworks-side --------------------------------------------------
   if (shell !== 'tauri' && !input.virtual) add(issues, issue('app.web-shell'));
-  if (printer && !printer.isEpson) add(issues, issue('app.non-epson'));
+  if (printer && !printer.isEpson && !mib) add(issues, issue('app.non-epson'));
   const winErr = windowsErrorNumber(input.error);
   if (winErr === 1722) add(issues, issue('windows-print.spooler-stopped'));
   else if (winErr === 5) add(issues, issue('windows-print.access-denied'));
@@ -1140,6 +1201,7 @@ export const SOURCE_LABEL: Record<ErrorSource, string> = {
   community: 'Repair community / service documentation',
   microsoft: 'Windows SDK documentation',
   app: 'Anchorworks',
+  'konica-minolta': 'Konica Minolta support',
 };
 
 export const SEVERITY_LABEL: Record<ErrorSeverity, string> = {
@@ -1156,6 +1218,8 @@ export const FAMILY_LABEL: Record<ErrorFamily, string> = {
   'spooler-job': 'Windows queue',
   'windows-print': 'Windows spooler',
   app: 'Anchorworks',
+  'km-panel': 'Konica Minolta trouble code',
+  'printer-mib': 'Printer status (network)',
 };
 
 export const TOOL_LABEL: Record<PrinterTool, string> = {

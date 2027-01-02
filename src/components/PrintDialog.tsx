@@ -12,6 +12,7 @@ import {
 } from '../lib/printerProfiles';
 import { listMachines } from '../lib/plotterRecords';
 import { fetchSystemPrinters, printerStatusLabelKey, type SystemPrinterList } from '../lib/systemPrinters';
+import { listDriverTrays, restoreDriverTray, setDriverTray, trayDisplayName, type TrayList, type TraySet } from '../lib/printerTrays';
 import { armsProblems, markMarginForArms } from '../lib/printCutHandoff';
 import { recordPrintJob, type PrintJob } from '../lib/printJobs';
 import { PrintPreview } from './PrintPreview';
@@ -119,8 +120,13 @@ export function PrintDialog() {
   const [printThenCut, setPrintThenCut] = useState(saved.printThenCut);
   const [sendToPlotterAfter, setSendToPlotterAfter] = useState(saved.sendToPlotterAfter);
   const [profileId, setProfileId] = useState(saved.profileId);
+  // The paper tray preselected for this one print (null = printer default).
+  const [traySource, setTraySource] = useState<number | null>(saved.traySource);
   // Saved printers, read once: this dialog remounts on every open.
   const profiles = useMemo(() => listPrinterProfiles(), []);
+  // The Windows driver's trays of the picked profile's queue (null where they
+  // cannot be read — web shell, queue without trays).
+  const [driverTrays, setDriverTrays] = useState<{ queue: string; list: TrayList | null } | null>(null);
   const [system, setSystem] = useState<SystemPrinterList | null>(null);
   const [pageQuery, setPageQuery] = useState('');
   const [reviewedPageSearchAction, setReviewedPageSearchAction] = useReviewedAction();
@@ -144,7 +150,19 @@ export function PrintDialog() {
     return () => { alive = false; };
   }, [open]);
 
-  const persist = () => savePrinterPrefs({ profileId, opts, prep, barcodeLink, regMarkCustom, printThenCut, sendToPlotterAfter });
+  // The tray list follows the picked profile's queue.
+  const queueName = profileId ? profiles.find((p) => p.id === profileId)?.systemPrinter ?? null : null;
+  useEffect(() => {
+    if (!open || !queueName) return;
+    let alive = true;
+    void listDriverTrays(queueName).then((list) => { if (alive) setDriverTrays({ queue: queueName, list }); });
+    return () => { alive = false; };
+  }, [open, queueName, profiles]);
+  // The saved tray only counts while the picked driver lists it.
+  const shownTrays = driverTrays?.queue === queueName ? driverTrays.list : null;
+  const effectiveTray = traySource !== null && shownTrays?.trays.some((x) => x.source === traySource) ? traySource : null;
+
+  const persist = () => savePrinterPrefs({ profileId, opts, prep, barcodeLink, regMarkCustom, printThenCut, sendToPlotterAfter, traySource: effectiveTray });
   const close = () => {
     persist();
     useEditor.getState().setModal('showPrint', false);
@@ -247,11 +265,31 @@ export function PrintDialog() {
     }));
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    // A tray other than the printer's default is staged in the queue's
+    // per-user preference so the print dialog opens on it, and put back
+    // once the dialog has closed (`onDone`, printer.ts).
+    const tray = effectiveTray;
+    let staged: TraySet | null = null;
+    if (queueName && tray !== null) {
+      try {
+        staged = await setDriverTray(queueName, tray);
+      } catch (e) {
+        toast.error((e as Error).message, { title: t('Paper tray') });
+        return;
+      }
+    }
+    const restore = () => {
+      if (!queueName || !staged) return;
+      void restoreDriverTray(queueName, staged.previous).catch((e: unknown) => {
+        toast.error(tf('The paper tray could not be put back: {error}', { error: (e as Error).message }), { title: t('Paper tray') });
+      });
+    };
     let placement: PrintPlacement | null;
     try {
-      placement = printCanvas(opts, activePrep);
+      placement = printCanvas(opts, activePrep, staged ? { onDone: restore } : undefined);
     } catch (e) {
+      restore();
       toast.error((e as Error).message, { title: t('Print failed') });
       return;
     }
@@ -511,6 +549,22 @@ export function PrintDialog() {
               <span>{t('Pick the printer in the system print dialog.')}</span>
             )}
           </div>
+          {profile?.systemPrinter && shownTrays && shownTrays.trays.length > 0 && (
+            <div className="mt-1 flex items-center gap-1">
+              <span className="text-[10px] text-muted shrink-0">{t('Paper tray')}</span>
+              <select
+                className="input text-[10px] py-0.5! flex-1 min-w-0"
+                value={effectiveTray === null ? '' : String(effectiveTray)}
+                onChange={(e) => setTraySource(e.target.value === '' ? null : Number(e.target.value))}
+                aria-label={t('Paper tray')}
+                data-print-tray
+                title={t('Opens the print dialog on this tray for this one print; the printer’s own default stays as it was.')}
+              >
+                <option value="">{t('Printer default')}</option>
+                {shownTrays.trays.map((tray) => <option key={tray.source} value={String(tray.source)}>{t(trayDisplayName(tray))}</option>)}
+              </select>
+            </div>
+          )}
           {hardwareTooTight && profile && (
             <div className="mt-1 rounded border border-warning/50 bg-warning/10 px-2 py-1.5 text-[10px] text-warning leading-snug" role="alert" data-print-hardware-warning>
               {tf('Content sits {a} mm from the sheet edge; this printer cannot print within {b} mm of it.', { a: fmtNum(edgeClearanceMm), b: fmtNum(hardware) })}
@@ -1025,7 +1079,7 @@ export function PrintDialog() {
             { children: t('Cancel'), review: t('Cancel'), className: 'btn', onClick: close },
             { children: t('Reset'), review: t('Reset print settings'), className: 'btn', onClick: resetPrintSettings, title: t('Reset print settings') },
             { children: <><FileText size={12} aria-hidden="true" /> PDF</>, review: 'PDF', className: 'btn flex items-center gap-1', onClick: handlePDF, title: t('Save as vector PDF (skips the system print dialog)') },
-            { children: <><Printer size={12} aria-hidden="true" /> {t('Print')}</>, review: t('Print'), className: 'btn-primary flex items-center gap-1', onClick: handlePrint },
+            { children: <><Printer size={12} aria-hidden="true" /> {t('Print')}</>, review: t('Print'), className: 'btn-primary flex items-center gap-1', onClick: () => { void handlePrint(); } },
           ]}
         />
         </div>

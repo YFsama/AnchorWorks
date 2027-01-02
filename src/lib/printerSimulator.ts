@@ -28,6 +28,7 @@
 
 import { EPSON_MODELS, type EpsonModelEntry } from './epsonModels';
 import { JOB_STATUS_BITS, PRINTER_ATTRIBUTE_BITS, PRINTER_STATUS_BITS } from './printerErrors';
+import { VIRTUAL_LASER_HOST, VIRTUAL_LASER_ID, VIRTUAL_LASER_LABEL, VIRTUAL_LASER_NAME, isVirtualLaser, laserCoarseStatus } from './virtualLaser';
 
 /** Picker id of the virtual printer (same `virtual:` prefix as the virtual plotter port). */
 export const VIRTUAL_PRINTER_ID = 'virtual:printer';
@@ -58,6 +59,9 @@ export interface VirtualPrinterDef {
   serial: string;
   /** Scenario a fresh simulator starts in. */
   scenario: PrinterSimScenario;
+  /** Vendor family of the virtual queue: `epson` for the ST2 emulators,
+   *  `konica-minolta` for the virtual laser (virtualLaser.ts). */
+  vendor: string;
 }
 
 /** Every virtual queue, in picker order. Each has its own simulator. */
@@ -65,10 +69,19 @@ export const VIRTUAL_PRINTERS: ReadonlyArray<VirtualPrinterDef> = [
   {
     id: VIRTUAL_PRINTER_ID, name: VIRTUAL_PRINTER_NAME, port: 'USB003 (Virtual printer)',
     driver: 'EPSON ET-2800 Series (virtual)', label: VIRTUAL_PRINTER_LABEL, serial: 'V5TN072411', scenario: 'healthy',
+    vendor: 'epson',
   },
   {
     id: VIRTUAL_PRINTER_2_ID, name: VIRTUAL_PRINTER_2_NAME, port: 'USB004 (Virtual printer)',
     driver: 'EPSON ET-2800 Series #2 (virtual)', label: VIRTUAL_PRINTER_2_LABEL, serial: 'V5TN072412', scenario: 'ink-low',
+    vendor: 'epson',
+  },
+  {
+    // The laser is not an ST2 emulator: it answers the vendor-neutral
+    // tier from virtualLaser.ts, in every shell, as a network MFP would.
+    id: VIRTUAL_LASER_ID, name: VIRTUAL_LASER_NAME, port: 'WSD-virtual-laser (IPP 631)',
+    driver: 'KONICA MINOLTA C360iSeriesPCL (virtual)', label: VIRTUAL_LASER_LABEL, serial: 'A1B2C3D4E5F6', scenario: 'healthy',
+    vendor: 'konica-minolta',
   },
 ];
 
@@ -366,6 +379,8 @@ export class PrinterSimulator {
     this.queue = queue;
     const entry = EPSON_MODELS[model];
     if (!entry) throw new Error(`no EEPROM database entry for ${model}`);
+    // The simulator seeds counters by percentage, so it needs their scale.
+    if (entry.mainWaste.divider === undefined || entry.borderlessWaste?.divider === undefined) throw new Error(`no counter scale for ${model}`);
     this.model = entry;
     this.scenario = scenario;
     this.state = PrinterSimulator.blankState(model, queue.serial);
@@ -441,8 +456,12 @@ export class PrinterSimulator {
       x = (x * 1103515245 + 12345) & 0x7fffffff;
       this.eeprom.set(a, (x >> 16) & 0xff);
     }
-    this.setCounter(m.mainWaste.oids, wasteMain, m.mainWaste.divider);
-    if (m.borderlessWaste) this.setCounter(m.borderlessWaste.oids, wasteBorderless, m.borderlessWaste.divider);
+    this.setCounter(m.mainWaste.oids, wasteMain, m.mainWaste.divider!);
+    if (m.borderlessWaste) this.setCounter(m.borderlessWaste.oids, wasteBorderless, m.borderlessWaste.divider!);
+    // Further counters (third pad) start at zero instead of filler bytes.
+    for (const c of [m.thirdWaste, ...(m.extraWaste ?? [])]) if (c?.divider) this.setCounter(c.oids, 0, c.divider);
+    // Completion bytes of the reset sit at their post-reset value (bit cleared).
+    for (const [a, mask] of Object.entries(m.resetCommit ?? {})) this.eeprom.set(Number(a), (this.eeprom.get(Number(a)) ?? 0xff) | ~mask & 0xff);
     // Big-endian counters: the FIRST address holds the most significant byte.
     const setBE = (addrs: number[] | undefined, value: number) => {
       if (!addrs) return;
@@ -482,16 +501,19 @@ export class PrinterSimulator {
 
   /** Waste-counter readings in the shape the UI shows. */
   wasteReadings(): Array<{ label: string; percent: number }> {
-    const out = [{ label: 'Main waste pad', percent: this.counterPercent(this.model.mainWaste.oids, this.model.mainWaste.divider) }];
+    const out = [{ label: 'Main waste pad', percent: this.counterPercent(this.model.mainWaste.oids, this.model.mainWaste.divider!) }];
     if (this.model.borderlessWaste) {
-      out.push({ label: 'Borderless waste', percent: this.counterPercent(this.model.borderlessWaste.oids, this.model.borderlessWaste.divider) });
+      out.push({ label: 'Borderless waste', percent: this.counterPercent(this.model.borderlessWaste.oids, this.model.borderlessWaste.divider!) });
+    }
+    if (this.model.thirdWaste?.divider) {
+      out.push({ label: 'Third waste counter', percent: this.counterPercent(this.model.thirdWaste.oids, this.model.thirdWaste.divider) });
     }
     return out;
   }
 
   private addWaste(points: number): void {
     const m = this.model;
-    this.setCounter(m.mainWaste.oids, this.counterPercent(m.mainWaste.oids, m.mainWaste.divider) + points, m.mainWaste.divider);
+    this.setCounter(m.mainWaste.oids, this.counterPercent(m.mainWaste.oids, m.mainWaste.divider!) + points, m.mainWaste.divider!);
   }
 
   /* ---------------- Power --------------------------------------------- */
@@ -686,6 +708,7 @@ export function isVirtualPrinter(name: string | null | undefined): boolean {
 
 export interface VirtualPrinterRow {
   name: string; port: string; driver: string; isDefault: boolean; isNetwork: boolean; status: string; isEpson: boolean;
+  vendor: string; host: string | null; hostSource: string | null;
 }
 
 /** A virtual printer as a row of the printer picker (SystemPrinter shape). */
@@ -696,9 +719,12 @@ export function virtualPrinterRow(printer: string = VIRTUAL_PRINTER_ID): Virtual
     port: def.port,
     driver: def.driver,
     isDefault: false,
-    isNetwork: false,
-    status: getVirtualPrinter(def.id).coarseStatus(),
-    isEpson: true,
+    isNetwork: def.vendor !== 'epson',
+    status: isVirtualLaser(def.id) ? laserCoarseStatus() : getVirtualPrinter(def.id).coarseStatus(),
+    isEpson: def.vendor === 'epson',
+    vendor: def.vendor,
+    host: isVirtualLaser(def.id) ? VIRTUAL_LASER_HOST : null,
+    hostSource: isVirtualLaser(def.id) ? 'wsd' : null,
   };
 }
 

@@ -1558,8 +1558,31 @@ function buildTopics(t: (k: string) => string): Topic[] {
             Pick a queue; the tool reads the Epson status block (ST2) — ink per tank, the
             maintenance box, the page counters, model, serial and firmware — plus the
             Windows queue state, which works for any printer. Auto-refresh re-reads while the
-            dialog is open; the chip only reads the Windows queue and never sends a job.
-            Protocol queries are RAW jobs and show up in the Windows queue for a moment.
+            dialog is open. Protocol queries are RAW jobs and show up in the Windows queue
+            for a moment; the chip never sends one.
+          </P>
+          <H>Any brand over the network</H>
+          <P>
+            The transport defaults to <strong>Auto</strong>. As soon as the queue has an
+            address — read from the WSD device registry, a Standard TCP/IP port or the port
+            name, shown under the health banner with its source, and editable next to the
+            transport — the tool first asks the printer the vendor-neutral way: the
+            Printer-MIB over SNMP, and IPP when SNMP stays silent. That gives any network
+            printer, a Konica Minolta bizhub or an HP LaserJet included, its{' '}
+            <strong>supplies</strong> (toner, drum, waste toner box with their levels), its{' '}
+            <strong>paper trays</strong> (media, level, ready / out of paper / needs
+            attention), its alerts and its panel text — with no job and no driver. The Epson
+            paths (1284.4 handshake, simple transport) follow for an Epson; they are never
+            sent to another brand. The chip asks the focused network printer the same way
+            every minute or so, and on Refresh.
+          </P>
+          <H>Paper trays</H>
+          <P>
+            The tray card lists what the printer reports and, on Windows, what the driver
+            offers; <em>Default tray for new jobs</em> changes the queue's own printing
+            preference. The Print dialog has a <em>Paper tray</em> picker for the picked
+            printer's queue: the chosen tray is preselected in the print dialog for that one
+            print only, and the queue's preference is put back once the dialog closes.
           </P>
           <H>Several printers</H>
           <P>
@@ -1576,7 +1599,7 @@ function buildTopics(t: (k: string) => string): Topic[] {
           <H>Errors & fixes</H>
           <UL>
             <li><strong>Live diagnosis</strong> — every issue on the printer with its cause, step-by-step fixes and a button that jumps to the matching tool</li>
-            <li><strong>Look up an error code</strong> — type what the panel shows: 0x97, E-01, 000031, a Windows error number, or describe the lights. Codes vary by model; confirm with the manual. Each entry names its source (Epson manual, repair community, Windows SDK)</li>
+            <li><strong>Look up an error code</strong> — type what the panel shows: 0x97, E-01, 000031, C-0202 (a Konica Minolta trouble code: C plus four characters), a Windows error number, or describe the lights. Codes vary by model; confirm with the manual. Each entry names its source (Epson manual, Konica Minolta support, repair community, Windows SDK)</li>
           </UL>
           <P>
             The lookup needs no printer on the line — a printer in a hard error state usually
@@ -1589,6 +1612,15 @@ function buildTopics(t: (k: string) => string): Topic[] {
             <em>Epson maintenance</em>, reachable from the error they fix. Resets rewrite
             persistent counters: run them only right after servicing the pads or replacing
             the maintenance box, and every reset asks twice.
+          </P>
+          <P>
+            The model database holds more than 1,500 Epson models, generated from two open
+            databases (epson_print_conf and EWR). <em>Guess</em> matches the queue name or
+            the printer's identification reply against it; the L3250 and L18050 lines are in.
+            Some models know their reset bytes but not the scale of their counters: the read
+            then lists the raw bytes and shows no percentage. A factory reset finishes with
+            the model's completion byte where it has one (the L3250 line does) — the log
+            reports it next to the acknowledged writes.
           </P>
           <H>Print debug</H>
           <UL>
@@ -1603,7 +1635,8 @@ function buildTopics(t: (k: string) => string): Topic[] {
             Without a printer — in a browser, in Electron, or on a machine with no Epson —
             the first queue is a virtual EcoTank. Switch its scenario to rehearse every
             diagnosis: ink low, waste ink pad overflow, paper jam, offline, a stuck job.
-            Nothing reaches a real queue.
+            Nothing reaches a real queue. The demo queues are only shown while no real
+            printer is installed; with one or more real queues every list shows those alone.
           </P>
         </>
       ),

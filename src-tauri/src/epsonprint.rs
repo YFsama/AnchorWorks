@@ -27,13 +27,18 @@ pub struct PrinterDescriptor {
     pub is_epson: bool,
 }
 
-fn from_hex(s: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn from_hex(s: &str) -> Result<Vec<u8>, String> {
     if s.len() % 2 != 0 {
         return Err("hex payload must have an even length".into());
     }
     (0..s.len() / 2)
         .map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|e| e.to_string()))
         .collect()
+}
+
+/// Bytes → lowercase hex (the bridge convention of every raw command).
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /* --------------------------------------------------------------------- *
@@ -45,7 +50,7 @@ fn from_hex(s: &str) -> Result<Vec<u8>, String> {
  * fixed-shape, no MIB machinery needed.
  */
 
-mod snmp {
+pub(crate) mod snmp {
     fn ber_len(len: usize) -> Vec<u8> {
         if len < 0x80 {
             vec![len as u8]
@@ -56,7 +61,7 @@ mod snmp {
         }
     }
 
-    pub(super) fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+    pub(crate) fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
         let mut out = vec![tag];
         out.extend(ber_len(content.len()));
         out.extend_from_slice(content);
@@ -64,7 +69,7 @@ mod snmp {
     }
 
     /// Shortest two's-complement INTEGER (version/id/error fields are tiny).
-    pub(super) fn int(v: u32) -> Vec<u8> {
+    pub(crate) fn int(v: u32) -> Vec<u8> {
         let bytes = v.to_be_bytes();
         let first = bytes.iter().position(|b| *b != 0).unwrap_or(3);
         let significant = &bytes[first..];
@@ -76,7 +81,7 @@ mod snmp {
     }
 
     /// OID arcs (first must be 1, second < 40 for this tree).
-    pub(super) fn oid(arcs: &[u32]) -> Vec<u8> {
+    pub(crate) fn oid(arcs: &[u32]) -> Vec<u8> {
         let mut content = vec![(40 * arcs[0] + arcs[1]) as u8];
         for &a in &arcs[2..] {
             if a < 0x80 {
@@ -105,7 +110,7 @@ mod snmp {
 
     /// One PDU-worth of TLV walk: (tag, content_range, rest). Returns None
     /// on a truncated stream.
-    fn next_tlv(buf: &[u8]) -> Option<(u8, std::ops::Range<usize>, &[u8])> {
+    pub(crate) fn next_tlv(buf: &[u8]) -> Option<(u8, std::ops::Range<usize>, &[u8])> {
         if buf.len() < 2 {
             return None;
         }
@@ -195,13 +200,13 @@ mod snmp {
     }
 
     /// Receive buffer: sized to swallow any sane SNMP reply with headroom.
-    const RECV_BUF: usize = 16 * 1024;
+    pub(crate) const RECV_BUF: usize = 16 * 1024;
 
     /// Join host and port for UdpSocket's string address form. IPv6
     /// literals ("::1", "fe80::1") contain ':' and must be bracketed or
     /// "host:port" parses as garbage; IPv4, names and already-bracketed
     /// hosts pass through untouched.
-    pub(super) fn join_host_port(host: &str, port: u16) -> String {
+    pub(crate) fn join_host_port(host: &str, port: u16) -> String {
         if host.contains(':') && !host.starts_with('[') {
             format!("[{host}]:{port}")
         } else {
@@ -214,7 +219,7 @@ mod snmp {
     /// the OS message text so no platform-specific code is needed —
     /// winsock's FormatMessage text and POSIX strerror both render it as
     /// some flavor of "too long / larger than".
-    pub(super) fn is_too_large(e: &std::io::Error) -> bool {
+    pub(crate) fn is_too_large(e: &std::io::Error) -> bool {
         let text = e.to_string().to_ascii_lowercase();
         text.contains("too long") || text.contains("too large") || text.contains("larger than")
     }

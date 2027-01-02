@@ -28,7 +28,7 @@
 
 import { callNative, isElectron, isTauri } from './runtime';
 import { fetchSystemPrinters, type SystemPrinter } from './systemPrinters';
-import { EPSON_MODELS } from './epsonModels';
+import { ensureEpsonModelDatabase, lookupEpsonModel } from './epsonModels';
 import {
   buildD4Command, buildD4SessionSteps, buildDeviceIdQuery, buildVersionQuery, epsonCtrlBytes,
   epsonReadWaste, epsonScript, epsonSnmpCtrl, epsonTransact, extractD4CtrlPayloads, guessEpsonModel,
@@ -36,8 +36,10 @@ import {
   type EpsonTransport, type St2InkEntry, type St2MaintenanceBox, type St2Status,
 } from './epsonMaint';
 import { diagnose, windowsErrorNumber, type Issue, type PrinterHealth } from './printerErrors';
+import { readNetworkStatus, type MibSupply, type MibTray, type MibAlert, type PrinterMibStatus } from './printerMib';
+import { isVirtualLaser, virtualLaserMib } from './virtualLaser';
 import {
-  VIRTUAL_PRINTERS, VIRTUAL_PRINTER_MODEL, VIRTUAL_PRINTER_NAME, getVirtualPrinter, isVirtualPrinter, virtualPrinterRow, virtualPrinterRows,
+  VIRTUAL_PRINTERS, VIRTUAL_PRINTER_MODEL, getVirtualPrinter, isVirtualPrinter, virtualPrinterRow, virtualPrinterRows,
 } from './printerSimulator';
 
 export type ShellKind = 'tauri' | 'electron' | 'web';
@@ -97,8 +99,22 @@ export interface PrinterSnapshot {
   port: string;
   driver: string;
   isEpson: boolean;
+  /** Vendor family (epson, konica-minolta, hp… other) — which tools and panes apply. */
+  vendor: string;
   virtual: boolean;
-  transport: EpsonTransport;
+  /** Transport the last protocol poll ran: auto (the default) or a fixed one. */
+  transport: StatusTransport;
+  /** The transport that actually answered (snmp / d4 / bare / virtual), when one did. */
+  answeredVia: EpsonTransport | null;
+  /** Network address the network tier queried, and where it came from. */
+  host: string | null;
+  hostSource: string | null;
+  /** The vendor-neutral network reading (Printer-MIB over SNMP, or IPP): trays, supplies, alerts. */
+  mib: PrinterMibStatus | null;
+  /** Which network protocol produced `mib`. */
+  network: 'snmp' | 'ipp' | null;
+  /** What the probes that stayed silent said — for the console, not an error. */
+  probeError: string | null;
   /** Coarse spooler word from the queue list (idle / offline / paper-jam …). */
   coarse: string | null;
   spooler: SpoolerBits | null;
@@ -126,9 +142,14 @@ export interface PrinterSnapshot {
 
 export type StatusLogFn = (dir: 'tx' | 'rx' | 'info' | 'err', text: string) => void;
 
+/** The dialog's transport pick: `auto` tries every path that can reach the
+ *  printer (network tier, then Epson's SNMP / 1284.4 / bare, in that order)
+ *  and remembers what answered; the others pin one path. */
+export type StatusTransport = EpsonTransport | 'auto';
+
 export interface PollOptions {
   printer: string;
-  transport: EpsonTransport;
+  transport: StatusTransport;
   host?: string;
   /** Database model for the EEPROM waste read (required by `readWaste`). */
   model?: string;
@@ -154,9 +175,15 @@ export interface StatusPrinterList {
   error: string;
 }
 
+/** The queues every list shows: the installed ones. The virtual demo queues
+ *  stand in only on a machine without any printer (web shell, fresh VM). */
+export function visibleStatusPrinters(installed: SystemPrinter[]): SystemPrinter[] {
+  return installed.some(p => !isVirtualPrinter(p.name)) ? installed : [...virtualPrinterRows(), ...installed];
+}
+
 export async function listStatusPrinters(): Promise<StatusPrinterList> {
   const list = await fetchSystemPrinters();
-  return { printers: [...virtualPrinterRows(), ...list.printers], error: list.error };
+  return { printers: visibleStatusPrinters(list.printers), error: list.error };
 }
 
 /* ------------------------------------------------------------------ *
@@ -247,10 +274,11 @@ async function ctrl(
  * One poll → one snapshot
  */
 
-function emptySnapshot(printer: string, transport: EpsonTransport, now: number): PrinterSnapshot {
+function emptySnapshot(printer: string, transport: StatusTransport, now: number): PrinterSnapshot {
   return {
-    at: now, printer, printerLabel: printer, port: '', driver: '', isEpson: false, virtual: isVirtualPrinter(printer),
-    transport, coarse: null, spooler: null, jobs: null, st2: null, identity: '', firmware: '', model: '', serial: '',
+    at: now, printer, printerLabel: printer, port: '', driver: '', isEpson: false, vendor: 'other', virtual: isVirtualPrinter(printer),
+    transport, answeredVia: null, host: null, hostSource: null, mib: null, network: null, probeError: null,
+    coarse: null, spooler: null, jobs: null, st2: null, identity: '', firmware: '', model: '', serial: '',
     waste: null, ink: [], maintenanceBoxes: [], health: 'unknown', issues: [], queried: false, gotReply: false,
     error: null, noPrinters: false,
   };
@@ -275,12 +303,15 @@ export async function pollPrinterStatus(opts: PollOptions): Promise<PrinterSnaps
     snap.printerLabel = row.driver.replace(' (virtual)', '');
     snap.port = row.port;
     snap.driver = row.driver;
-    snap.isEpson = true;
+    snap.isEpson = row.isEpson;
+    snap.vendor = row.vendor;
+    snap.host = row.host;
+    snap.hostSource = row.hostSource;
     snap.coarse = row.status;
     const sp = sim.spoolerStatus();
     snap.spooler = { status: sp.status, attributes: sp.attributes };
     snap.jobs = sim.listJobs();
-    if (!opts.host) {
+    if (!opts.host && !isVirtualLaser(printer)) {
       // The model the simulator emulates is known exactly.
       snap.model = VIRTUAL_PRINTER_MODEL;
     }
@@ -294,6 +325,9 @@ export async function pollPrinterStatus(opts: PollOptions): Promise<PrinterSnaps
       snap.port = row.port;
       snap.driver = row.driver;
       snap.isEpson = row.isEpson;
+      snap.vendor = row.vendor ?? (row.isEpson ? 'epson' : 'other');
+      snap.host = row.host ?? null;
+      snap.hostSource = row.hostSource ?? null;
       snap.coarse = row.status;
     }
     const bits = await spoolerBits(printer);
@@ -310,53 +344,123 @@ export async function pollPrinterStatus(opts: PollOptions): Promise<PrinterSnaps
 
   // --- Protocol tier -----------------------------------------------------
   if (opts.queryProtocol !== false) {
-    const host = opts.host?.trim() || (snap.port ? hostFromPortName(snap.port) ?? undefined : undefined);
-    snap.queried = true;
-    let reply: Uint8Array;
-    try {
-      reply = await ctrl(printer, [epsonCtrlBytes('st', 1)], transport, 1500, host, log);
-      const st2 = parseSt2Status(reply);
-      if (st2) {
-        snap.st2 = st2;
-        snap.ink = st2.ink;
-        snap.maintenanceBoxes = st2.maintenanceBoxes;
-        snap.serial = st2.serial ?? st2.serialInfo ?? '';
-      } else if (reply.length > 0) {
-        log?.('info', `ST2 not recognised in reply: ${toHex(reply.slice(0, 24))}`);
+    const host = opts.host?.trim() || snap.host || (snap.port ? hostFromPortName(snap.port) ?? undefined : undefined);
+    snap.host = host ?? null;
+    if (!snap.hostSource && host && snap.port && hostFromPortName(snap.port) === host) snap.hostSource = 'port';
+    const mode: StatusTransport = virtual ? 'virtual' : transport;
+    const notes: string[] = [];
+    // Vendor-neutral tier — any brand, as soon as there is an address: the
+    // Printer-MIB over SNMP, IPP when SNMP stays silent. No job, no driver.
+    if ((mode === 'auto' || mode === 'snmp') && host) {
+      try {
+        const net = await readNetworkStatus(host, { log, timeoutMs: mode === 'auto' ? 1200 : 1500 });
+        if (net) {
+          snap.mib = net.status;
+          snap.network = net.status.source;
+          if (net.error) notes.push(net.error);
+          // The sysObjectID fingerprint beats a guess from the queue name.
+          if (net.status.vendor) snap.vendor = net.status.vendor;
+          if (!snap.model && net.status.model) snap.model = net.status.model;
+          if (!snap.serial && net.status.serial) snap.serial = net.status.serial;
+        } else {
+          notes.push('SNMP: no Printer-MIB data; IPP: nothing reported');
+        }
+      } catch (e) {
+        notes.push(e instanceof Error ? e.message : String(e));
+        log?.('err', notes[notes.length - 1]!);
       }
-      // Identity and firmware only when ST2 stayed silent — one RAW job fewer.
-      if (!st2) {
-        const id = await ctrl(printer, [buildDeviceIdQuery()], transport, 1200, host, log);
-        const idText = parseDeviceIdReply(id) ?? '';
-        if (idText) snap.identity = idText;
-        const fw = await ctrl(printer, [buildVersionQuery()], transport, 1000, host, log);
-        snap.firmware = parseFirmwareReply(fw)?.code ?? '';
-        snap.gotReply = id.length > 0 || fw.length > 0;
-      } else {
+    }
+    if (mode === 'virtual') {
+      if (isVirtualLaser(printer)) {
+        snap.mib = virtualLaserMib();
+        snap.network = 'snmp';
+        snap.answeredVia = 'snmp';
+        snap.vendor = 'konica-minolta';
+        snap.model = snap.mib.model ?? '';
+        snap.serial = snap.mib.serial ?? '';
         snap.gotReply = true;
+      } else {
+        // The ST2 emulators answer the status block from the simulator.
+        const sim = getVirtualPrinter(printer);
+        const reply = await ctrl(printer, [epsonCtrlBytes('st', 1)], 'virtual', 30, undefined, log);
+        const st2 = parseSt2Status(reply);
+        if (st2) {
+          snap.st2 = st2;
+          snap.ink = st2.ink;
+          snap.maintenanceBoxes = st2.maintenanceBoxes;
+        }
+        snap.identity = sim.state.deviceId;
+        snap.firmware = sim.state.firmware;
+        snap.serial = snap.serial || st2?.serial || st2?.serialInfo || sim.state.serial;
+        snap.gotReply = sim.state.online;
+        snap.answeredVia = 'virtual';
       }
-    } catch (e) {
-      snap.error = snap.error ?? (e instanceof Error ? e.message : String(e));
-      log?.('err', snap.error!);
-    }
-
-    if (virtual) {
-      const sim = getVirtualPrinter(printer);
-      snap.identity = sim.state.deviceId;
-      snap.firmware = sim.state.firmware;
-      snap.serial = snap.serial || sim.state.serial;
-      snap.gotReply = sim.state.online;
+      snap.transport = 'virtual';
       snap.queried = true;
+    } else {
+      // Epson's own status block — only for an Epson (a laser would just get
+      // stray RAW jobs). Auto works down the list; a pinned transport is one.
+      const epson = snap.isEpson || snap.vendor === 'epson' || snap.mib?.vendor === 'epson';
+      const order: EpsonTransport[] = mode === 'auto'
+        ? (host ? ['snmp', 'd4', 'bare'] : ['d4', 'bare'])
+        : mode === 'snmp' ? ['snmp'] : mode === 'd4' ? ['d4'] : ['bare'];
+      if (epson) {
+        for (const t of order) {
+          if (t === 'snmp' && !host) continue;
+          try {
+            const reply = await ctrl(printer, [epsonCtrlBytes('st', 1)], t, 1500, host, log);
+            const st2 = parseSt2Status(reply);
+            if (st2) {
+              snap.st2 = st2;
+              snap.ink = st2.ink;
+              snap.maintenanceBoxes = st2.maintenanceBoxes;
+              snap.serial = snap.serial || st2.serial || st2.serialInfo || '';
+              snap.answeredVia = t;
+              snap.transport = t;
+              break;
+            }
+            if (reply.length > 0) log?.('info', `ST2 not recognised in ${t} reply: ${toHex(reply.slice(0, 24))}`);
+            else notes.push(`${t}: no reply`);
+          } catch (e) {
+            notes.push(`${t}: ${e instanceof Error ? e.message : String(e)}`);
+          }
+        }
+      }
+      snap.queried = true;
+      snap.gotReply = snap.st2 !== null || snap.mib !== null;
+      // Identity and firmware only when every status path stayed silent — one
+      // RAW job fewer, over a path that can carry it (never through SNMP).
+      if (!snap.st2 && !snap.mib && epson && mode !== 'snmp') {
+        try {
+          const id = await ctrl(printer, [buildDeviceIdQuery()], 'bare', 1200, host, log);
+          const idText = parseDeviceIdReply(id) ?? '';
+          if (idText) snap.identity = idText;
+          const fw = await ctrl(printer, [buildVersionQuery()], 'bare', 1000, host, log);
+          snap.firmware = parseFirmwareReply(fw)?.code ?? '';
+          snap.gotReply = id.length > 0 || fw.length > 0;
+        } catch (e) {
+          notes.push(e instanceof Error ? e.message : String(e));
+        }
+      }
+      if (snap.mib && !snap.answeredVia) {
+        snap.answeredVia = 'snmp';
+        snap.transport = 'snmp';
+      }
     }
+    if (!snap.model && !isVirtualLaser(printer)) snap.model = guessEpsonModel(snap.printerLabel, snap.identity) ?? '';
+    if (!snap.model && opts.readWaste && !isVirtualLaser(printer) && !virtual) {
+      // Not in the base table: pull the extended one in and guess again.
+      if (await ensureEpsonModelDatabase()) snap.model = guessEpsonModel(snap.printerLabel, snap.identity) ?? '';
+    }
+    snap.probeError = notes.length ? notes.join(' · ') : null;
 
-    if (!snap.model) snap.model = guessEpsonModel(snap.printerLabel, snap.identity) ?? '';
-
-    if (opts.readWaste && snap.model && EPSON_MODELS[snap.model]) {
+    const modelEntry = lookupEpsonModel(snap.model);
+    if (opts.readWaste && modelEntry && !isVirtualLaser(printer)) {
       try {
         if (virtual) {
           snap.waste = getVirtualPrinter(printer).wasteReadings();
         } else {
-          const result = await epsonReadWaste(printer, EPSON_MODELS[snap.model]!, { log, transport, host });
+          const result = await epsonReadWaste(printer, modelEntry, { log, transport: snap.answeredVia === 'snmp' ? 'snmp' : (mode === 'auto' ? 'd4' : mode), host });
           snap.waste = result.readings;
         }
       } catch (e) {
@@ -367,13 +471,7 @@ export async function pollPrinterStatus(opts: PollOptions): Promise<PrinterSnaps
     }
   }
 
-  const d = diagnose({
-    st2: snap.st2, spooler: snap.spooler, jobs: snap.jobs, waste: snap.waste,
-    printer: { name: snap.printerLabel, isEpson: snap.isEpson }, shell: opts.shell ?? shellKind(), virtual: snap.virtual,
-    queried: snap.queried, gotReply: snap.gotReply, error: snap.error, noPrinters: snap.noPrinters, now,
-  });
-  snap.issues = d.issues;
-  snap.health = d.health;
+  diagnoseSnapshot(snap, opts.shell ?? shellKind(), now);
   return snap;
 }
 
@@ -390,14 +488,44 @@ export function mergeSpoolerIntoSnapshot(
     jobs: update.jobs !== undefined ? update.jobs : prev.jobs,
     error: update.error !== undefined ? update.error : prev.error,
   };
+  return diagnoseSnapshot(next, shell, now);
+}
+
+/** Re-run the diagnosis over a snapshot — the chip's cheap polls merge into
+ *  the last protocol reading this way. */
+export function diagnoseSnapshot(next: PrinterSnapshot, shell: ShellKind = shellKind(), now = Date.now()): PrinterSnapshot {
   const d = diagnose({
-    st2: next.st2, spooler: next.spooler, jobs: next.jobs, waste: next.waste,
-    printer: { name: next.printerLabel, isEpson: next.isEpson }, shell, virtual: next.virtual,
+    st2: next.st2, spooler: next.spooler, jobs: next.jobs, waste: next.waste, mib: next.mib,
+    printer: { name: next.printerLabel, isEpson: next.isEpson, vendor: next.vendor }, shell, virtual: next.virtual,
     queried: next.queried, gotReply: next.gotReply, error: next.error, noPrinters: next.noPrinters, now,
   });
   next.issues = d.issues;
   next.health = d.health;
   return next;
+}
+
+/** Re-read the network tier of one printer (SNMP / IPP — no spooler job)
+ *  and merge it into its last reading. What the chip's background poll
+ *  runs; null when the printer stays silent. */
+export async function pollNetworkTier(printer: string, host: string, now = Date.now(), log?: StatusLogFn): Promise<PrinterSnapshot | null> {
+  const cached = snapshots.get(printer) ? null : loadCachedSnapshot(printer);
+  const prev = snapshots.get(printer) ?? (cached ? cachedBase(cached, now) : null);
+  if (!prev || prev.printer !== printer) return null;
+  let net: Awaited<ReturnType<typeof readNetworkStatus>>;
+  try {
+    net = await readNetworkStatus(host, { log, timeoutMs: 1500 });
+  } catch (e) {
+    // A silent printer is no error here: the last reading stands.
+    log?.('info', e instanceof Error ? e.message : String(e));
+    return null;
+  }
+  if (!net) return null;
+  const next: PrinterSnapshot = { ...prev, at: now, mib: net.status, network: net.status.source, host, gotReply: true, queried: true };
+  if (!next.answeredVia) { next.answeredVia = 'snmp'; next.transport = 'snmp'; }
+  if (net.status.vendor) next.vendor = net.status.vendor;
+  if (net.status.model && !next.model) next.model = net.status.model;
+  if (net.status.serial && !next.serial) next.serial = net.status.serial;
+  return diagnoseSnapshot(next, shellKind(), now);
 }
 
 /** Spooler-tier refresh for one printer (no protocol query, no job sent).
@@ -412,9 +540,21 @@ export async function pollSpoolerTier(printer: string, now = Date.now(), list?: 
   // A cold start has no list row yet: the emulator is an Epson by definition,
   // a real queue is judged by its name until the next full poll confirms it —
   // otherwise the spooler tier would file every Epson under "Epson only".
-  if (!base.isEpson) {
-    if (virtual) { base.isEpson = true; base.printerLabel = VIRTUAL_PRINTER_NAME; }
-    else if (/epson/i.test(printer)) base.isEpson = true;
+  if (virtual) {
+    const row = virtualPrinterRow(printer);
+    base.printerLabel = row.driver.replace(' (virtual)', '');
+    base.vendor = row.vendor;
+    base.host = row.host;
+    base.hostSource = row.hostSource;
+    if (isVirtualLaser(printer)) {
+      // The laser's reading (virtualLaser.ts) is its protocol tier; keep
+      // what the last full poll stored and refresh only the coarse word.
+      return mergeSpoolerIntoSnapshot(base, { coarse: row.status, spooler: { status: 0, attributes: 0 }, jobs: [] }, now);
+    }
+    base.isEpson = true;
+  } else if (!base.isEpson && /epson/i.test(printer)) {
+    base.isEpson = true;
+    base.vendor = 'epson';
   }
   if (virtual) {
     const sim = getVirtualPrinter(printer);
@@ -525,7 +665,7 @@ export function consumePendingPrinterStatusTab(): PrinterStatusTab | null {
 
 export interface PrinterStatusPrefs {
   printer: string;
-  transport: EpsonTransport;
+  transport: StatusTransport;
   host?: string;
   model?: string;
   /** Auto-refresh interval of the dialog in ms; 0 = off. */
@@ -555,6 +695,21 @@ export function savePrinterStatusPrefs(prefs: Partial<PrinterStatusPrefs>): void
   } catch { /* storage unavailable — prefs are a convenience */ }
 }
 
+/** The parts of a network reading the chip and the cold-start dialog draw. */
+export interface CachedMib {
+  source: 'snmp' | 'ipp';
+  vendor: string | null;
+  model: string | null;
+  serial: string | null;
+  state: PrinterMibStatus['state'];
+  errorBits: string[];
+  supplies: MibSupply[];
+  trays: MibTray[];
+  alerts: MibAlert[];
+  display: string | null;
+  pages: number | null;
+}
+
 /** Compact, storage-safe copy of a snapshot for the chip's cold start: what
  *  the chip draws, plus the protocol tier a spooler-only refresh needs to
  *  re-derive the issues it caused (ink-low, waste pad, maintenance box). */
@@ -564,6 +719,14 @@ export interface CachedPrinterSnapshot {
   printerLabel: string;
   virtual: boolean;
   isEpson: boolean;
+  /** Vendor family; entries written before it was cached default to `other`. */
+  vendor?: string;
+  /** The network reading — supplies, trays, alerts — so a cold start shows
+   *  toner and paper without a printer on the line. */
+  mib?: CachedMib | null;
+  network?: 'snmp' | 'ipp' | null;
+  host?: string | null;
+  hostSource?: string | null;
   health: PrinterHealth;
   ink: Array<{ cartridge: string; color: string; level: number }>;
   issues: Array<{ id: string; severity: 'error' | 'warning' | 'info'; code: string; title: string; detail?: string }>;
@@ -575,7 +738,12 @@ export interface CachedPrinterSnapshot {
 
 export function toCachedSnapshot(s: PrinterSnapshot): CachedPrinterSnapshot {
   return {
-    at: s.at, printer: s.printer, printerLabel: s.printerLabel, virtual: s.virtual, isEpson: s.isEpson, health: s.health,
+    at: s.at, printer: s.printer, printerLabel: s.printerLabel, virtual: s.virtual, isEpson: s.isEpson, vendor: s.vendor, health: s.health,
+    mib: s.mib ? {
+      source: s.mib.source, vendor: s.mib.vendor, model: s.mib.model, serial: s.mib.serial, state: s.mib.state, errorBits: s.mib.errorBits,
+      supplies: s.mib.supplies.slice(0, 12), trays: s.mib.trays.slice(0, 8), alerts: s.mib.alerts.slice(0, 8), display: s.mib.display, pages: s.mib.pages,
+    } : null,
+    network: s.network, host: s.host, hostSource: s.hostSource,
     ink: s.ink.map(i => ({ cartridge: i.cartridge, color: i.color, level: i.level })),
     issues: s.issues.slice(0, 8).map(i => ({ id: i.id, severity: i.severity, code: i.code, title: i.title, detail: i.detail })),
     st2: s.st2, waste: s.waste, model: s.model, serial: s.serial,
@@ -590,6 +758,17 @@ function cachedBase(c: CachedPrinterSnapshot, now: number): PrinterSnapshot {
   const s = emptySnapshot(c.printer, c.virtual ? 'virtual' : 'bare', now);
   s.printerLabel = c.printerLabel;
   s.isEpson = c.isEpson === true;
+  s.vendor = c.vendor ?? (c.isEpson ? 'epson' : 'other');
+  s.host = c.host ?? null;
+  s.hostSource = c.hostSource ?? null;
+  if (c.mib) {
+    s.mib = {
+      source: c.mib.source, vendor: c.mib.vendor, model: c.mib.model, serial: c.mib.serial, description: null, sysObjectID: null,
+      state: c.mib.state, errorBits: c.mib.errorBits, reasons: [], supplies: c.mib.supplies, trays: c.mib.trays, defaultTray: null,
+      alerts: c.mib.alerts, display: c.mib.display, pages: c.mib.pages, marginsMm: null, layout: null,
+    };
+    s.network = c.mib.source;
+  }
   s.health = c.health;
   s.ink = c.ink.map(i => ({ ...i }));
   s.st2 = c.st2 ?? null;
@@ -685,6 +864,8 @@ export interface PrinterOverviewRow {
   /** Issues that are not info. */
   alerts: number;
   ink: St2InkEntry[];
+  /** Toner / ink as the network tier reports it — the bars when there is no ST2 ink. */
+  supplies: MibSupply[];
   /** Age of the last reading; null when the queue was never read. */
   ageMs: number | null;
 }
@@ -692,6 +873,7 @@ export interface PrinterOverviewRow {
 /** What the overview needs to know about a queue — a full snapshot, or the
  *  compact copy the chip caches (which has no coarse word of its own). */
 export type OverviewSource = Pick<PrinterSnapshot, 'health' | 'ink' | 'at'> & {
+  mib?: Pick<PrinterMibStatus, 'supplies'> | null;
   coarse?: string | null;
   issues: ReadonlyArray<Pick<Issue, 'severity'>>;
 };
@@ -717,6 +899,7 @@ export function buildPrinterOverview(
       health,
       alerts: s ? s.issues.filter(i => i.severity !== 'info').length : health === 'error' || health === 'warn' ? 1 : 0,
       ink: s?.ink ?? [],
+      supplies: s?.mib?.supplies ?? [],
       ageMs: s ? Math.max(0, now - s.at) : null,
     };
   });
@@ -770,9 +953,13 @@ export interface WatchedPoll {
  *  selection stands, since nothing better is known. */
 export async function pollWatchedSpoolerTier(selected: string, now = Date.now()): Promise<WatchedPoll> {
   const list = await listStatusPrinters();
-  const known = list.error !== '' || list.printers.some(p => p.name === selected);
+  const listed = list.printers.some(p => p.name === selected);
+  const known = list.error !== '' || listed;
   const focus = selected && known ? selected : defaultFocusPrinter(list);
-  const names = [focus, selected, ...list.printers.map(p => p.name)]
+  // A queue the list no longer has is still read, so its error is reported
+  // rather than hidden — except a demo queue the real queues pushed out.
+  const hidden = isVirtualPrinter(selected) && !listed;
+  const names = [focus, ...(hidden ? [] : [selected]), ...list.printers.map(p => p.name)]
     .filter((name, i, all) => name && all.indexOf(name) === i)
     .slice(0, MAX_WATCHED_PRINTERS);
   return { list, focus, snapshots: await Promise.all(names.map(name => pollSpoolerTier(name, now, list))) };
@@ -820,6 +1007,14 @@ export function buildPrinterStatusReport(input: PrinterReportInput): string {
     if (s.model) lines.push(`- EEPROM model: ${s.model}`);
     if (s.serial) lines.push(`- Serial: ${s.serial}`);
     if (s.st2?.status) lines.push(`- Reported state: ${s.st2.status}`);
+    if (s.host) lines.push(`- Network: ${s.host} (${s.hostSource ?? 'address'}) · answered via ${s.network ?? '—'}`);
+    if (s.mib) {
+      lines.push(`- Network reading: state ${s.mib.state}${s.mib.errorBits.length ? ` · error bits ${s.mib.errorBits.join(', ')}` : ''}${s.mib.pages !== null ? ` · ${s.mib.pages} pages` : ''}`);
+      for (const supply of s.mib.supplies) lines.push(`- Supply ${supply.name}: ${supply.percent === null ? '—' : `${supply.percent}%`}`);
+      for (const tray of s.mib.trays) lines.push(`- Tray ${tray.name}: ${tray.media ?? '—'} · ${tray.percent === null ? (tray.level === -3 ? 'paper present' : '—') : `${tray.percent}%`}`);
+      for (const a of s.mib.alerts) lines.push(`- Alert [${a.severity}] ${a.description || a.code || a.group}`);
+    }
+    if (s.probeError) lines.push(`- Probes: ${s.probeError}`);
     for (const ink of s.ink) lines.push(`- Ink ${ink.cartridge}${ink.color !== ink.cartridge ? ` (${ink.color})` : ''}: ${ink.level}%`);
     for (const w of s.waste ?? []) lines.push(`- ${w.label}: ${w.percent === null ? '—' : `${w.percent}%`}`);
     if (s.spooler) lines.push(`- Status bits: ${hex32(s.spooler.status)} · attribute bits: ${hex32(s.spooler.attributes)}`);

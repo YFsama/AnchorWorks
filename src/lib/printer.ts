@@ -41,6 +41,10 @@ export interface PrintPayload {
    *  the print. Defaults to 5000; the heavy paths pass 8000 to match their
    *  pre-refactor margin. */
   iframeRemovalMs?: number;
+  /** Runs once the print is over — the OS dialog closed (native path) or
+   *  the iframe went away — so a caller can undo what it set up for the
+   *  print (the paper tray the Print dialog preselected). */
+  onDone?: () => void;
 }
 
 export type PrintTransport = 'iframe' | 'native';
@@ -77,7 +81,7 @@ export function printHtmlDocument(payload: PrintPayload): void {
   if (pickPrintTransport(isTauri()) === 'native') {
     printInMainDocument(payload);
   } else {
-    spawnPrintIframe(buildPrintDocumentHtml(payload), payload.iframeRemovalMs ?? 5000);
+    spawnPrintIframe(buildPrintDocumentHtml(payload), payload.iframeRemovalMs ?? 5000, payload.onDone);
   }
 }
 
@@ -123,6 +127,8 @@ function printInMainDocument(payload: PrintPayload): void {
     window.removeEventListener('afterprint', onAfterPrint);
     document.getElementById(NATIVE_PRINT_ROOT_ID)?.remove();
     document.getElementById(NATIVE_PRINT_STYLE_ID)?.remove();
+    // The dialog is closed: whatever the caller staged for this print can go.
+    try { payload.onDone?.(); } catch { /* the print itself already happened */ }
   };
   // Primary cleanup signal: `afterprint` fires in the main window once the
   // OS print dialog has actually finished (WebView2 evals window.print(),
@@ -156,7 +162,7 @@ function printInMainDocument(payload: PrintPayload): void {
 
 /** Open a hidden iframe with print-ready HTML, then invoke window.print.
  *  Web/PWA/Electron path — unchanged from the pre-helper era. */
-function spawnPrintIframe(html: string, removalMs: number) {
+function spawnPrintIframe(html: string, removalMs: number, onDone?: () => void) {
   const iframe = document.createElement('iframe');
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
@@ -169,7 +175,7 @@ function spawnPrintIframe(html: string, removalMs: number) {
   doc.open();
   doc.write(html);
   doc.close();
-  setTimeout(() => document.body.removeChild(iframe), removalMs);
+  setTimeout(() => { iframe.remove(); onDone?.(); }, removalMs);
 }
 
 /** Strip an exported SVG document down to its content, re-rooted in a `<g>`
@@ -233,7 +239,7 @@ export function renderPrintPageSvg(svg: string, opts: PrintOptions, prep?: Print
  *
  *  Returns what it placed (null for a document with no measurable size) —
  *  the print-then-cut handoff records it with the job. */
-export function printCanvas(opts: PrintOptions, prep?: PrintPrep): PrintPlacement | null {
+export function printCanvas(opts: PrintOptions, prep?: PrintPrep, hooks?: { onDone?: () => void }): PrintPlacement | null {
   const svg = exportSVG();
   const viewBox = svgViewBox(svg);
   const layout = viewBox ? printLayout(viewBox.w, viewBox.h, opts, prep) : null;
@@ -256,6 +262,7 @@ export function printCanvas(opts: PrintOptions, prep?: PrintPrep): PrintPlacemen
     .page { width: ${fmtMm(pageW)}mm; height: ${fmtMm(pageH)}mm; }
     .page > svg { display: block; width: 100%; height: 100%; }`,
     body: `<div class="page">${renderPrintPageSvg(svg, opts, prep)}</div>`,
+    onDone: hooks?.onDone,
   });
   return viewBox && layout ? { viewBox, layout } : null;
 }

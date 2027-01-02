@@ -390,6 +390,9 @@ export interface PrinterPrefs {
   printThenCut: boolean;
   /** Offer the plotter hand-off right after printing. */
   sendToPlotterAfter: boolean;
+  /** Paper tray the Print dialog preselects for the picked queue (the
+   *  driver's `dmDefaultSource` value); null = the printer's own default. */
+  traySource: number | null;
 }
 
 export const defaultPrinterPrefs = (): PrinterPrefs => ({
@@ -400,6 +403,7 @@ export const defaultPrinterPrefs = (): PrinterPrefs => ({
   regMarkCustom: false,
   printThenCut: false,
   sendToPlotterAfter: true,
+  traySource: null,
 });
 
 export function loadPrinterPrefs(): PrinterPrefs {
@@ -419,6 +423,7 @@ export function loadPrinterPrefs(): PrinterPrefs {
     regMarkCustom: raw.regMarkCustom === true,
     printThenCut: raw.printThenCut === true,
     sendToPlotterAfter: raw.sendToPlotterAfter !== false,
+    traySource: typeof raw.traySource === 'number' && Number.isInteger(raw.traySource) ? raw.traySource : null,
   };
 }
 
